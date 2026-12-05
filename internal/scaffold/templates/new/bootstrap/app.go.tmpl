@@ -1,0 +1,129 @@
+// Package bootstrap is the composition root: it opens the database, builds the modules, mounts their routes and lists the commands the binary offers.
+package bootstrap
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"time"
+{{if eq .DB "sqlite"}}
+	_ "modernc.org/sqlite"
+{{- else if eq .DB "postgres"}}
+	_ "github.com/jackc/pgx/v5/stdlib"
+{{- else}}
+	_ "github.com/go-sql-driver/mysql"
+{{- end}}
+
+	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/cli"
+	"go.cluion.com/cluvarc/config"
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/web"
+
+	"{{.Module}}/modules/app"
+)
+
+// Config is the application configuration, read from environment variables.
+type Config struct {
+	HTTPAddr        string        `env:"HTTP_ADDR"`
+	DatabaseURL     config.Secret `env:"DATABASE_URL"`
+	DBMaxOpenConns  int           `env:"DB_MAX_OPEN_CONNS"`
+	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT"`
+}
+
+// Validate checks the configuration before startup.
+func (c *Config) Validate() error {
+	switch {
+	case c.HTTPAddr == "":
+		return errors.New("HTTP_ADDR is required")
+	case c.DatabaseURL == "":
+		return errors.New("DATABASE_URL is required; see .env.example")
+	case c.DBMaxOpenConns < 1:
+		return errors.New("DB_MAX_OPEN_CONNS must be at least 1")
+	case c.ShutdownTimeout <= 0:
+		return errors.New("SHUTDOWN_TIMEOUT must be positive")
+	}
+	return nil
+}
+
+// DefaultConfig returns the built-in defaults.
+func DefaultConfig() Config {
+	return Config{
+		HTTPAddr: ":8080",
+{{- if eq .DB "sqlite"}}
+		// The storage directory is kept in the repository, but its contents are not.
+		DatabaseURL: "file:storage/app.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)",
+{{- end}}
+		DBMaxOpenConns:  10,
+		ShutdownTimeout: 10 * time.Second,
+	}
+}
+
+// LoadConfig reads the configuration from the environment, which takes precedence over a .env file if there is one.
+func LoadConfig() (Config, error) {
+	sources := []config.Source{config.Env(os.LookupEnv)}
+	if _, err := os.Stat(".env"); err == nil {
+		sources = append([]config.Source{config.DotEnv(".env")}, sources...)
+	}
+	return config.Load(DefaultConfig(), sources...)
+}
+
+// OpenDB prepares the connection pool; it connects when the app starts or a migration runs.
+func OpenDB(cfg Config) (*database.DB, error) {
+{{- if eq .DB "sqlite"}}
+	sqlDB, err := sql.Open("sqlite", cfg.DatabaseURL.Reveal())
+{{- else if eq .DB "postgres"}}
+	sqlDB, err := sql.Open("pgx", cfg.DatabaseURL.Reveal())
+{{- else}}
+	sqlDB, err := sql.Open("mysql", cfg.DatabaseURL.Reveal())
+{{- end}}
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(cfg.DBMaxOpenConns)
+{{- if eq .DB "sqlite"}}
+	return database.New(sqlDB, database.SQLite), nil
+{{- else if eq .DB "postgres"}}
+	return database.New(sqlDB, database.Postgres), nil
+{{- else}}
+	return database.New(sqlDB, database.MySQL), nil
+{{- end}}
+}
+
+// App is the wired application; Commands are what the binary offers.
+type App struct {
+	*cluvarc.App
+	Handler  http.Handler
+	Migrator *migration.Migrator
+	Commands []cli.Command
+}
+
+// New builds the modules on db and mounts their routes; the returned App has not run yet.
+func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
+	home := app.New(db)
+
+	migrator, err := migration.New(db, home.Migrations())
+	if err != nil {
+		return nil, err
+	}
+
+	router := web.NewRouter(log)
+	home.Routes(router)
+	h, err := router.Handler()
+	if err != nil {
+		return nil, err
+	}
+	server := web.NewServer(cfg.HTTPAddr, h, log)
+
+	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
+	// Modules start in this order and stop in reverse, so the database outlives the server.
+	if err := a.Register(db, home, server); err != nil {
+		return nil, err
+	}
+	commands := []cli.Command{cli.Serve(a), cli.Migrate(migrator), cli.Routes(router)}
+	return &App{App: a, Handler: h, Migrator: migrator, Commands: commands}, nil
+}

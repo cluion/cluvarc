@@ -1,6 +1,9 @@
 package modcheck
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestCheckRules(t *testing.T) {
 	const root = "example.com/shop"
@@ -50,5 +53,32 @@ func TestCheckIncludesTestImportsOnce(t *testing.T) {
 	}})
 	if len(vs) != 2 || vs[0].Import != m+"product" || vs[1].Import != m+"user" {
 		t.Fatalf("violations = %v, want product and user once each", vs)
+	}
+}
+
+func TestModulesAndGraph(t *testing.T) {
+	pkgs := []Package{
+		{ImportPath: "shop/bootstrap", Imports: []string{"shop/modules/order", "shop/modules/user"}},
+		{ImportPath: "shop/modules/user", Imports: []string{"context"}},
+		{ImportPath: "shop/modules/user/usercontract"},
+		{ImportPath: "shop/modules/order", Imports: []string{"shop/modules/user/usercontract", "shop/modules/billing/billingcontract"}, TestImports: []string{"shop/modules/audit/auditcontract"}},
+		{ImportPath: "shop/modules/order/internal/report", Imports: []string{"shop/modules/user/usercontract"}},
+		{ImportPath: "shop/modules/billing/billingcontract"},
+		{ImportPath: "other/modules/user"},
+	}
+	var names []string
+	for _, m := range Modules(pkgs) {
+		names = append(names, m.Path())
+	}
+	if want := []string{"other/modules/user", "shop/modules/billing", "shop/modules/order", "shop/modules/user"}; !slices.Equal(names, want) {
+		t.Errorf("Modules = %v, want %v", names, want)
+	}
+	var edges []string
+	for _, e := range Graph(pkgs) {
+		edges = append(edges, e.From.Name+" -> "+e.To.Name)
+	}
+	// Test imports are not dependencies, and an import from a module's subpackage counts once.
+	if want := []string{"order -> billing", "order -> user"}; !slices.Equal(edges, want) {
+		t.Errorf("Graph = %v, want %v", edges, want)
 	}
 }

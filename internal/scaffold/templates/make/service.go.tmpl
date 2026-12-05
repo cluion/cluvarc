@@ -1,0 +1,13 @@
+package {{.Package}}
+
+import "go.cluion.com/cluvarc/database"
+
+// {{.Name}}Service holds the {{.Package}} module's {{.Words}} logic.
+type {{.Name}}Service struct {
+	db *database.DB
+}
+
+// New{{.Name}}Service creates the {{.Name}}Service.
+func New{{.Name}}Service(db *database.DB) *{{.Name}}Service {
+	return &{{.Name}}Service{db: db}
+}

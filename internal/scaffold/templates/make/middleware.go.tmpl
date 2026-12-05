@@ -1,0 +1,14 @@
+package {{.Package}}
+
+import (
+	"net/http"
+
+	"go.cluion.com/cluvarc/web"
+)
+
+// {{.Name}}Middleware is middleware for the module's routes; add it with r.Use({{.Name}}Middleware).
+func {{.Name}}Middleware(next web.Handler) web.Handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		return next(w, r)
+	}
+}

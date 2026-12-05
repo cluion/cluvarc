@@ -1,0 +1,9 @@
+module {{.Module}}
+
+go 1.27
+
+require go.cluion.com/cluvarc {{.Version}}
+{{- if .Replace}}
+
+replace go.cluion.com/cluvarc => {{printf "%q" .Replace}}
+{{- end}}

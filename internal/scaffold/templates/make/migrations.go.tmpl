@@ -1,0 +1,15 @@
+package {{.Package}}
+
+import (
+	"embed"
+
+	"go.cluion.com/cluvarc/database/migration"
+)
+
+//go:embed migrations
+var migrations embed.FS
+
+// Migrations returns the module's migrations; bootstrap passes them to migration.New.
+func (m *Module) Migrations() migration.Source {
+	return migration.Source{Module: m.ID(), FS: migrations, Dir: "migrations"}
+}

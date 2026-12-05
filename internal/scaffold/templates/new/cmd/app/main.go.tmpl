@@ -1,0 +1,43 @@
+// Command app runs the application; "app help" lists its commands.
+//
+// Migrations never run on startup; run "app migrate up" before serving.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"go.cluion.com/cluvarc/cli"
+	"go.cluion.com/cluvarc/logging"
+
+	"{{.Module}}/bootstrap"
+)
+
+func main() {
+	log := logging.New(os.Stderr, logging.Options{})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, log, os.Args[1:])
+	stop()
+	os.Exit(cli.Exit(log, err))
+}
+
+func run(ctx context.Context, log *slog.Logger, args []string) error {
+	cfg, err := bootstrap.LoadConfig()
+	if err != nil {
+		return err
+	}
+	db, err := bootstrap.OpenDB(cfg)
+	if err != nil {
+		return err
+	}
+	// Serving closes the pool when it stops; this covers the other commands and startup failures.
+	defer db.Close()
+	a, err := bootstrap.New(cfg, db, log)
+	if err != nil {
+		return err
+	}
+	return cli.Run(ctx, args, os.Stdout, a.Commands...)
+}

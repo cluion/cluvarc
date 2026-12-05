@@ -1,0 +1,61 @@
+package bootstrap_test
+
+import (
+	"log/slog"
+	"net/http/httptest"
+{{- if ne .DB "sqlite"}}
+	"os"
+{{- else}}
+	"path/filepath"
+{{- end}}
+	"strings"
+	"testing"
+
+	"go.cluion.com/cluvarc/config"
+
+	"{{.Module}}/bootstrap"
+)
+
+func TestRoutes(t *testing.T) {
+	cfg := bootstrap.DefaultConfig()
+{{- if eq .DB "sqlite"}}
+	cfg.DatabaseURL = config.Secret("file:" + filepath.Join(t.TempDir(), "test.db"))
+{{- else}}
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set TEST_DATABASE_URL to a test database to run this test")
+	}
+	cfg.DatabaseURL = config.Secret(url)
+{{- end}}
+	db, err := bootstrap.OpenDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	a, err := bootstrap.New(cfg, db, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Migrator.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		method, path, body string
+		status             int
+		want               string
+	}{
+		{"GET", "/health", "", 200, `{"status":"ok"}`},
+		{"POST", "/notes", `{"text":"hello"}`, 201, `"text":"hello"`},
+		{"POST", "/notes", `{"text":""}`, 422, `"field":"text"`},
+		{"GET", "/notes", "", 200, `"text":"hello"`},
+	} {
+		req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		a.Handler.ServeHTTP(rec, req)
+		if rec.Code != tt.status || !strings.Contains(rec.Body.String(), tt.want) {
+			t.Errorf("%s %s = %d %s, want %d containing %s", tt.method, tt.path, rec.Code, rec.Body, tt.status, tt.want)
+		}
+	}
+}

@@ -1,0 +1,11 @@
+package {{.Package}}
+
+import "go.cluion.com/cluvarc/database"
+
+// {{.Name}} is a row of the {{.Snake}}s table.
+type {{.Name}} struct {
+	ID int64 `json:"id" db:"id,pk"`
+}
+
+// The table name is the model name plus "s"; change it if the plural is irregular.
+var {{.Lower}}s = database.MustTable[{{.Name}}]("{{.Snake}}s")

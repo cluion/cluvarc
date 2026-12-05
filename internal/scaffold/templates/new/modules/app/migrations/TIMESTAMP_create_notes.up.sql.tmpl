@@ -1,0 +1,16 @@
+{{- if eq .DB "sqlite" -}}
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL
+);
+{{- else if eq .DB "postgres" -}}
+CREATE TABLE notes (
+    id BIGSERIAL PRIMARY KEY,
+    text TEXT NOT NULL
+);
+{{- else -}}
+CREATE TABLE notes (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    text TEXT NOT NULL
+);
+{{- end}}

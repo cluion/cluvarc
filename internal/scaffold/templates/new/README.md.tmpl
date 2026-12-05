@@ -1,0 +1,34 @@
+# {{.Name}}
+
+A Cluvarc application.
+
+## Develop
+
+```sh
+cluvarc migrate up     # create the tables
+cluvarc dev            # serve on :8080, rebuilding and restarting when files change
+cluvarc test           # run the tests
+```
+
+Settings come from environment variables; copy `.env.example` to `.env` for local values.
+
+## Add a module
+
+```sh
+cluvarc make module billing
+cluvarc make migration create_invoices --module=billing
+```
+
+`make` only creates files; register the new module in `bootstrap/app.go`.
+
+## Deploy
+
+```sh
+cluvarc build --os linux --arch amd64   # writes release/app
+```
+
+Copy `release/` to the server, set the environment variables, then run `./app migrate up` and `./app serve`.
+{{- if eq .DB "sqlite"}}
+The database is `storage/app.db` under the working directory: create `storage/` there and keep it across deploys.
+{{- end}}
+`./app help` lists every command.

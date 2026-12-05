@@ -14,6 +14,7 @@ import (
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/auth"
+	"go.cluion.com/cluvarc/cli"
 	"go.cluion.com/cluvarc/config"
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
@@ -81,10 +82,12 @@ func OpenDB(cfg Config) (*database.DB, error) {
 }
 
 // App is the wired application: Run serves HTTP, runs queued jobs and scheduled tasks, and Migrator manages the schema without running the app.
+// Commands are what the binary offers, from serve to queue work.
 type App struct {
 	*cluvarc.App
 	Server   *web.Server
 	Migrator *migration.Migrator
+	Commands []cli.Command
 }
 
 // New wires the modules on db and mounts their routes; the returned App has not run yet.
@@ -140,5 +143,13 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	if err := a.Register(db, home, users, accounts, orders, worker, tasks, server); err != nil {
 		return nil, err
 	}
-	return &App{App: a, Server: server, Migrator: migrator}, nil
+	commands := []cli.Command{
+		cli.Serve(a),
+		cli.Migrate(migrator),
+		cli.Routes(router),
+		cli.Modules("queue work", "run queued jobs only", db, worker),
+		cli.Queue(db),
+		cli.Modules("schedule run", "run scheduled tasks only", db, tasks),
+	}
+	return &App{App: a, Server: server, Migrator: migrator, Commands: commands}, nil
 }

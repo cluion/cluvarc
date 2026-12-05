@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/rand"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
+	"go.cluion.com/cluvarc/logging"
 	"go.cluion.com/cluvarc/validation"
 )
 
@@ -52,7 +54,8 @@ func classify(err error) (int, string, validation.Errors) {
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
-// It also adds the security headers and rejects cross-origin browser requests that change state.
+// It also adds the security headers, rejects cross-origin browser requests that change state,
+// and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
 type rootHandler struct {
 	mux  *http.ServeMux
 	log  *slog.Logger
@@ -61,6 +64,10 @@ type rootHandler struct {
 
 func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w.Header())
+	// ponytail: an X-Request-Id from a proxy is not trusted; add an option to keep it when a deployment needs end-to-end IDs.
+	id := rand.Text()
+	w.Header().Set("X-Request-Id", id)
+	r = r.WithContext(logging.With(r.Context(), slog.String("request_id", id)))
 	if err := h.csrf.Check(r); err != nil {
 		if err := writeProblem(w, http.StatusForbidden, "cross-origin request rejected", nil); err != nil {
 			h.log.Debug("web: write error response", "error", err)

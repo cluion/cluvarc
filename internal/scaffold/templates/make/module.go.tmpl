@@ -1,0 +1,19 @@
+// Package {{.Package}} is the {{.Package}} module.
+package {{.Package}}
+
+import (
+	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/web"
+)
+
+// Module is the {{.Package}} module.
+type Module struct{}
+
+// New creates the {{.Package}} module.
+func New() *Module { return &Module{} }
+
+// ID identifies the module.
+func (m *Module) ID() cluvarc.ModuleID { return "{{.Package}}" }
+
+// Routes registers the module's routes; bootstrap decides the prefix.
+func (m *Module) Routes(r *web.Router) {}

@@ -1,0 +1,78 @@
+// Package app is the application's first module: a health check, and notes as a small example of a table behind typed routes.
+package app
+
+import (
+	"context"
+	"embed"
+	"net/http"
+
+	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/validation"
+	"go.cluion.com/cluvarc/web"
+)
+
+//go:embed migrations
+var migrations embed.FS
+
+// Note is a row of the notes table.
+type Note struct {
+	ID   int64  `json:"id" db:"id,pk"`
+	Text string `json:"text" db:"text"`
+}
+
+var notes = database.MustTable[Note]("notes")
+
+// Module is the app module.
+type Module struct {
+	db *database.DB
+}
+
+// New creates the app module.
+func New(db *database.DB) *Module { return &Module{db: db} }
+
+// ID identifies the module.
+func (m *Module) ID() cluvarc.ModuleID { return "app" }
+
+// Migrations returns the module's migrations; bootstrap passes them to migration.New.
+func (m *Module) Migrations() migration.Source {
+	return migration.Source{Module: m.ID(), FS: migrations, Dir: "migrations"}
+}
+
+// Routes registers the module's routes.
+func (m *Module) Routes(r *web.Router) {
+	web.Get(r, "/health", m.health)
+	web.Get(r, "/notes", m.listNotes)
+	web.Post(r, "/notes", m.createNote, web.Status(http.StatusCreated))
+}
+
+type healthStatus struct {
+	Status string `json:"status"`
+}
+
+// health reports whether the database is reachable.
+func (m *Module) health(ctx context.Context, _ struct{}) (healthStatus, error) {
+	if err := m.db.PingContext(ctx); err != nil {
+		return healthStatus{}, err
+	}
+	return healthStatus{Status: "ok"}, nil
+}
+
+func (m *Module) listNotes(ctx context.Context, _ struct{}) ([]Note, error) {
+	return notes.Query(m.db).OrderBy("id", database.Desc).Limit(50).All(ctx)
+}
+
+type newNote struct {
+	Text string `json:"text"`
+}
+
+func (in newNote) Validate() error {
+	return validation.Check(validation.Field("text", in.Text, validation.Required, validation.MaxLen(1000)))
+}
+
+func (m *Module) createNote(ctx context.Context, in newNote) (Note, error) {
+	n := Note{Text: in.Text}
+	err := notes.Insert(ctx, m.db, &n)
+	return n, err
+}

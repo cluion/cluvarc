@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.cluion.com/cluvarc/logging"
 	"go.cluion.com/cluvarc/validation"
 	"go.cluion.com/cluvarc/web"
 )
@@ -240,6 +241,21 @@ func TestPanicBecomesInternalServerError(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "kaboom") || !strings.Contains(logs.String(), "stack=") {
 		t.Fatalf("log should include the panic value and stack: %s", logs)
+	}
+}
+
+func TestRequestIDIsSentAndLogged(t *testing.T) {
+	logs := &logBuffer{}
+	r := web.NewRouter(logging.New(logs, logging.Options{}))
+	r.Get("/", func(http.ResponseWriter, *http.Request) error { return errors.New("db down") })
+	h := mustHandler(t, r)
+	first := request(h, http.MethodGet, "/", "").Header().Get("X-Request-Id")
+	second := request(h, http.MethodGet, "/missing", "").Header().Get("X-Request-Id")
+	if first == "" || second == "" || first == second {
+		t.Fatalf("request IDs = %q and %q, want two different IDs", first, second)
+	}
+	if !strings.Contains(logs.String(), "request_id="+first) {
+		t.Fatalf("the failure log lacks request_id=%s: %s", first, logs)
 	}
 }
 

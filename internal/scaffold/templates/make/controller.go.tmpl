@@ -1,0 +1,20 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"go.cluion.com/cluvarc/web"
+)
+
+// {{.Lower}}Routes registers the {{.Kebab}} endpoints; call it from the module's Routes.
+func (m *Module) {{.Lower}}Routes(r *web.Router) {
+	web.Get(r, "/{{.Kebab}}", m.show{{.Name}})
+}
+
+type show{{.Name}}Request struct{}
+
+type {{.Lower}}Response struct{}
+
+func (m *Module) show{{.Name}}(ctx context.Context, in show{{.Name}}Request) ({{.Lower}}Response, error) {
+	return {{.Lower}}Response{}, nil
+}

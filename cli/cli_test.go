@@ -1,0 +1,237 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/cli"
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/internal/dbtest"
+	"go.cluion.com/cluvarc/queue"
+	"go.cluion.com/cluvarc/web"
+)
+
+// record returns a command that stores the arguments it was called with.
+func record(name string, got *[]string) cli.Command {
+	return cli.Command{
+		Name:  name,
+		Usage: []cli.Usage{{Args: "[x]", Text: "do " + name}},
+		Run: func(_ context.Context, args []string, out io.Writer) error {
+			*got = append([]string{name}, args...)
+			return nil
+		},
+	}
+}
+
+func TestRunSelectsTheLongestMatchingCommand(t *testing.T) {
+	var got []string
+	cmds := []cli.Command{record("queue", &got), record("queue work", &got), record("serve", &got)}
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"queue", "work", "fast"}, "queue work fast"},
+		{[]string{"queue", "list"}, "queue list"},
+		{nil, "serve"},
+	} {
+		got = nil
+		if err := cli.Run(t.Context(), tt.args, io.Discard, cmds...); err != nil || strings.Join(got, " ") != tt.want {
+			t.Errorf("Run(%q) ran %q, %v; want %q", tt.args, got, err, tt.want)
+		}
+	}
+}
+
+func TestRunHelpAndUsageErrors(t *testing.T) {
+	var got []string
+	bad := cli.Command{
+		Name:  "fussy",
+		Usage: []cli.Usage{{Args: "<name>", Text: "needs a name"}},
+		Run: func(context.Context, []string, io.Writer) error {
+			return errors.Join(cli.ErrUsage, errors.New("missing name"))
+		},
+	}
+	cmds := []cli.Command{record("route list", &got), bad}
+
+	var out bytes.Buffer
+	if err := cli.Run(t.Context(), []string{"help"}, &out, cmds...); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"route list [x]", "do route list", "fussy <name>", "needs a name"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("help = %q, want it to contain %q", out.String(), want)
+		}
+	}
+
+	err := cli.Run(t.Context(), []string{"route"}, io.Discard, cmds...)
+	if !errors.Is(err, cli.ErrUsage) || !strings.Contains(err.Error(), `unknown command "route"`) {
+		t.Errorf("partial name = %v, want an unknown command usage error", err)
+	}
+	if err := cli.Run(t.Context(), nil, io.Discard, cmds...); !errors.Is(err, cli.ErrUsage) {
+		t.Errorf("no arguments without serve = %v, want a usage error", err)
+	}
+	err = cli.Run(t.Context(), []string{"fussy"}, io.Discard, cmds...)
+	if !errors.Is(err, cli.ErrUsage) || !strings.Contains(err.Error(), "fussy <name>") {
+		t.Errorf("command usage error = %v, want it to list the command's usage", err)
+	}
+}
+
+func TestExit(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	for _, tt := range []struct {
+		err  error
+		want int
+	}{
+		{nil, 0},
+		{errors.Join(cli.ErrUsage, errors.New("bad")), 2},
+		{errors.New("database is down"), 1},
+	} {
+		if got := cli.Exit(log, tt.err); got != tt.want {
+			t.Errorf("Exit(%v) = %d, want %d", tt.err, got, tt.want)
+		}
+	}
+	if !strings.Contains(logs.String(), "database is down") || strings.Contains(logs.String(), "bad") {
+		t.Errorf("log = %q; want only the failure logged, not the usage error", logs.String())
+	}
+}
+
+func TestMigrate(t *testing.T) {
+	db := dbtest.Open(t, database.SQLite)
+	files := fstest.MapFS{
+		"m/20261205100000_create_notes.up.sql":   {Data: []byte("CREATE TABLE notes (id INTEGER PRIMARY KEY)")},
+		"m/20261205100000_create_notes.down.sql": {Data: []byte("DROP TABLE notes")},
+	}
+	m, err := migration.New(db, migration.Source{Module: "app", FS: files, Dir: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := cli.Migrate(m)
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := cli.Run(t.Context(), append([]string{"migrate"}, args...), &out, cmd)
+		return out.String(), err
+	}
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status"}, "pending  app 20261205100000_create_notes\n"},
+		{[]string{"up"}, "applied app 20261205100000_create_notes\n"},
+		{[]string{"up", "app"}, "nothing applied\n"},
+		{[]string{"status"}, "applied  app 20261205100000_create_notes  "},
+		{[]string{"rollback", "app"}, "rolled back app 20261205100000_create_notes\n"},
+	} {
+		if out, err := run(tt.args...); err != nil || !strings.HasPrefix(out, tt.want) {
+			t.Errorf("migrate %q = %q, %v; want %q", tt.args, out, err, tt.want)
+		}
+	}
+	for _, args := range [][]string{nil, {"rollback"}, {"rollback", "app", "0"}, {"rollback", "app", "x"}, {"down"}} {
+		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
+			t.Errorf("migrate %q = %v, want a usage error", args, err)
+		}
+	}
+}
+
+func TestQueue(t *testing.T) {
+	db := dbtest.Open(t, database.SQLite)
+	m, err := migration.New(db, queue.Migrations(database.SQLite))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := cli.Run(t.Context(), append([]string{"queue"}, args...), &out, cli.Queue(db))
+		return out.String(), err
+	}
+	if out, err := run("failed"); out != "no failed jobs\n" || err != nil {
+		t.Errorf("queue failed with none = %q, %v", out, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO cluvarc_jobs (job, payload, status, attempts, available_at, reserved_until, last_error, failed_at, created_at)
+		VALUES ('mail.welcome', '{"secret":"x"}', 'failed', 3, 0, 0, 'smtp: timeout
+retry later', 1, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("failed", "5")
+	if err != nil || !strings.Contains(out, "mail.welcome  3") || !strings.Contains(out, "smtp: timeout retry later\n") || strings.Contains(out, "secret") {
+		t.Errorf("queue failed = %q, %v; want the job on one line without its payload", out, err)
+	}
+	if out, err := run("retry", "1"); out != "job 1 will run again\n" || err != nil {
+		t.Errorf("queue retry 1 = %q, %v", out, err)
+	}
+	if _, err := run("retry", "1"); err == nil || errors.Is(err, cli.ErrUsage) {
+		t.Errorf("retrying a job that is no longer failed = %v, want a plain error", err)
+	}
+	for _, args := range [][]string{nil, {"failed", "0"}, {"retry"}, {"retry", "x"}, {"work"}} {
+		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
+			t.Errorf("queue %q = %v, want a usage error", args, err)
+		}
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	r := web.NewRouter(slog.New(slog.DiscardHandler))
+	ok := func(http.ResponseWriter, *http.Request) error { return nil }
+	r.Post("/users", ok)
+	r.Get("/health", ok)
+	r.Get("/users", ok)
+	var out bytes.Buffer
+	if err := cli.Run(t.Context(), []string{"route", "list"}, &out, cli.Routes(r)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "GET   /health\nPOST  /users\nGET   /users\n"; out.String() != want {
+		t.Errorf("route list =\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+// runner is a module that reports when it starts and runs until it is canceled.
+type runner struct {
+	id      cluvarc.ModuleID
+	started chan<- cluvarc.ModuleID
+}
+
+func (r runner) ID() cluvarc.ModuleID { return r.id }
+
+func (r runner) Run(ctx context.Context) error {
+	r.started <- r.id
+	<-ctx.Done()
+	return nil
+}
+
+func TestServeAndModulesRunUntilCanceled(t *testing.T) {
+	started := make(chan cluvarc.ModuleID)
+	app := cluvarc.New()
+	if err := app.Register(runner{"web", started}); err != nil {
+		t.Fatal(err)
+	}
+	cmds := []cli.Command{cli.Serve(app), cli.Modules("queue work", "run queued jobs", runner{"worker", started})}
+	for _, tt := range []struct {
+		args []string
+		want cluvarc.ModuleID
+	}{{nil, "web"}, {[]string{"queue", "work"}, "worker"}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, tt.args, io.Discard, cmds...) }()
+		if id := <-started; id != tt.want {
+			t.Errorf("Run(%q) started %s, want %s", tt.args, id, tt.want)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run(%q) = %v, want a clean shutdown", tt.args, err)
+		}
+	}
+	if err := cli.Run(t.Context(), []string{"serve", "now"}, io.Discard, cmds...); !errors.Is(err, cli.ErrUsage) {
+		t.Errorf("serve with arguments = %v, want a usage error", err)
+	}
+}

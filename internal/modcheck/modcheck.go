@@ -124,3 +124,50 @@ func check(pkg, imp string) string {
 	}
 	return ""
 }
+
+// Module is a module of a project: the packages under modules/<Name>.
+type Module struct {
+	Root string // import path of the project root
+	Name string
+}
+
+// Path returns the module's import path.
+func (m Module) Path() string { return m.Root + "/modules/" + m.Name }
+
+// Modules returns the modules the packages belong to, sorted by path.
+func Modules(pkgs []Package) []Module {
+	var mods []Module
+	for _, p := range pkgs {
+		if l := locate(p.ImportPath); l.module != "" {
+			mods = append(mods, Module{Root: l.root, Name: l.module})
+		}
+	}
+	slices.SortFunc(mods, func(a, b Module) int { return strings.Compare(a.Path(), b.Path()) })
+	return slices.Compact(mods)
+}
+
+// Edge says that module From imports the contract of module To.
+type Edge struct {
+	From, To Module
+}
+
+// Graph returns which modules use which, from the non-test imports, sorted.
+func Graph(pkgs []Package) []Edge {
+	var edges []Edge
+	for _, p := range pkgs {
+		from := locate(p.ImportPath)
+		if from.module == "" {
+			continue
+		}
+		for _, imp := range p.Imports {
+			to := locate(imp)
+			if to.module != "" && to.root == from.root && to.module != from.module {
+				edges = append(edges, Edge{Module{from.root, from.module}, Module{to.root, to.module}})
+			}
+		}
+	}
+	slices.SortFunc(edges, func(a, b Edge) int {
+		return strings.Compare(a.From.Path()+" "+a.To.Path(), b.From.Path()+" "+b.To.Path())
+	})
+	return slices.Compact(edges)
+}
