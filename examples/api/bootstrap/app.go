@@ -1,4 +1,4 @@
-// Package bootstrap is the example's composition root: it builds the modules, mounts their routes and registers them.
+// Package bootstrap is the example's composition root: it builds the modules, wires their routes, listeners, jobs and tasks, and registers them.
 package bootstrap
 
 import (
@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -13,9 +15,13 @@ import (
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/events"
 	"go.cluion.com/cluvarc/examples/api/modules/app"
 	"go.cluion.com/cluvarc/examples/api/modules/order"
 	"go.cluion.com/cluvarc/examples/api/modules/user"
+	"go.cluion.com/cluvarc/queue"
+	"go.cluion.com/cluvarc/scheduler"
+	"go.cluion.com/cluvarc/storage"
 	"go.cluion.com/cluvarc/web"
 )
 
@@ -25,6 +31,8 @@ type Config struct {
 	DatabaseURL     string        `env:"DATABASE_URL"`
 	DBMaxOpenConns  int           `env:"DB_MAX_OPEN_CONNS"`
 	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT"`
+	// StorageDir holds the files the app writes, such as the welcome messages in outbox/.
+	StorageDir string `env:"STORAGE_DIR"`
 }
 
 // Validate checks the configuration before startup.
@@ -38,13 +46,22 @@ func (c *Config) Validate() error {
 		return errors.New("DB_MAX_OPEN_CONNS must be at least 1")
 	case c.ShutdownTimeout <= 0:
 		return errors.New("SHUTDOWN_TIMEOUT must be positive")
+	case c.StorageDir == "":
+		return errors.New("STORAGE_DIR is required")
 	}
 	return nil
 }
 
 // DefaultConfig returns the built-in defaults; DATABASE_URL has none.
+// Files go to the system temporary directory, so running the example never writes into the source tree.
+// The system may clear that directory; set STORAGE_DIR to keep the files.
 func DefaultConfig() Config {
-	return Config{HTTPAddr: ":8080", DBMaxOpenConns: 10, ShutdownTimeout: 10 * time.Second}
+	return Config{
+		HTTPAddr:        ":8080",
+		DBMaxOpenConns:  10,
+		ShutdownTimeout: 10 * time.Second,
+		StorageDir:      filepath.Join(os.TempDir(), "cluvarc-api"),
+	}
 }
 
 // OpenDB prepares the PostgreSQL pool; it connects when the app starts or a migration runs.
@@ -57,7 +74,7 @@ func OpenDB(cfg Config) (*database.DB, error) {
 	return database.New(sqlDB, database.Postgres), nil
 }
 
-// App is the wired application: Run serves HTTP, and Migrator manages the schema without running the app.
+// App is the wired application: Run serves HTTP, runs queued jobs and scheduled tasks, and Migrator manages the schema without running the app.
 type App struct {
 	*cluvarc.App
 	Server   *web.Server
@@ -66,12 +83,25 @@ type App struct {
 
 // New wires the modules on db and mounts their routes; the returned App has not run yet.
 func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
-	home := app.New()
-	users := user.New(db)
+	disk, err := storage.NewLocal(cfg.StorageDir)
+	if err != nil {
+		return nil, err
+	}
+	bus := events.NewBus()
+	home := app.New(db, log)
+	users := user.New(db, bus, disk, log)
 	orders := order.New(db, users)
 
-	// Sources follow the registration order, so orders migrate after the users table they reference.
-	migrator, err := migration.New(db, users.Migrations(), orders.Migrations())
+	events.Listen(bus, home.UserCreated)
+
+	worker := queue.NewWorker(db, log)
+	queue.Handle(worker, user.SendWelcome, users.SendWelcome)
+
+	tasks := scheduler.New(log)
+	tasks.Cron("app.report_failed_jobs", "0 * * * *", home.ReportFailedJobs)
+
+	// Users dispatch jobs, so the jobs table comes first; orders migrate after the users table they reference.
+	migrator, err := migration.New(db, queue.Migrations(db.Dialect()), users.Migrations(), orders.Migrations())
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +117,8 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	server := web.NewServer(cfg.HTTPAddr, h, log)
 
 	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
-	// The database starts first and stops last; the server starts last and stops first.
-	if err := a.Register(db, home, users, orders, server); err != nil {
+	// The database starts first and stops last, after the server, the scheduler and the worker have returned.
+	if err := a.Register(db, home, users, orders, worker, tasks, server); err != nil {
 		return nil, err
 	}
 	return &App{App: a, Server: server, Migrator: migrator}, nil

@@ -128,7 +128,7 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p == http.ErrAbortHandler {
 			panic(p)
 		}
-		e.log.Error("web: handler panicked", "method", r.Method, "pattern", r.Pattern, "panic", p, "stack", string(debug.Stack()))
+		e.log.ErrorContext(r.Context(), "web: handler panicked", "method", r.Method, "pattern", r.Pattern, "panic", p, "stack", string(debug.Stack()))
 		if !rw.started {
 			e.write(rw, http.StatusInternalServerError, "", nil)
 		}
@@ -140,12 +140,12 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (e endpoint) fail(w *responseWriter, r *http.Request, err error) {
 	if w.started {
-		e.log.Warn("web: error after the response started", "method", r.Method, "pattern", r.Pattern, "error", err)
+		e.log.WarnContext(r.Context(), "web: error after the response started", "method", r.Method, "pattern", r.Pattern, "error", err)
 		return
 	}
 	status, detail, fields := classify(err)
 	if status >= http.StatusInternalServerError {
-		e.log.Error("web: request failed", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
+		e.log.ErrorContext(r.Context(), "web: request failed", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
 	}
 	e.write(w, status, detail, fields)
 }

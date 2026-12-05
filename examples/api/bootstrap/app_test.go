@@ -1,12 +1,15 @@
 package bootstrap_test
 
 import (
+	"bytes"
 	"context"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,24 +17,28 @@ import (
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/examples/api/bootstrap"
 	"go.cluion.com/cluvarc/internal/dbtest"
+	"go.cluion.com/cluvarc/logging"
 )
 
-// newApp wires the app on an empty PostgreSQL schema; the test is skipped when PostgreSQL is not configured.
-func newApp(t *testing.T) (*bootstrap.App, *database.DB) {
+// newApp wires the app on an empty PostgreSQL schema and a temporary storage directory, logging to log.
+// The test is skipped when PostgreSQL is not configured.
+func newApp(t *testing.T, log io.Writer) (*bootstrap.App, *database.DB, string) {
 	t.Helper()
 	db := dbtest.Open(t, database.Postgres)
 	cfg := bootstrap.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
-	a, err := bootstrap.New(cfg, db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg.StorageDir = t.TempDir()
+	a, err := bootstrap.New(cfg, db, logging.New(log, logging.Options{}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a, db
+	return a, db, cfg.StorageDir
 }
 
-// TestAPI migrates, runs the whole app on a real port, then cancels it and expects a clean shutdown.
+// TestAPI migrates, runs the whole app on a real port, waits for the background jobs, then cancels it and expects a clean shutdown.
 func TestAPI(t *testing.T) {
-	a, db := newApp(t)
+	var logs lockedBuffer
+	a, db, dir := newApp(t, &logs)
 	if _, err := a.Migrator.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +84,19 @@ func TestAPI(t *testing.T) {
 		t.Errorf("orders left = %d, %v; want 0", orders, err)
 	}
 
+	// Each new user queued a welcome job; Ada's finds nothing to do if it runs after her deletion.
+	waitFor(t, "the queued jobs to finish", func() bool {
+		var n int
+		return db.QueryRow("SELECT COUNT(*) FROM cluvarc_jobs").Scan(&n) == nil && n == 0
+	})
+	b, err := os.ReadFile(filepath.Join(dir, "outbox", "welcome-2.txt"))
+	if want := "To: grace@example.com\n\nWelcome, Grace!\n"; err != nil || string(b) != want {
+		t.Errorf("welcome message = %q, %v; want %q", b, err, want)
+	}
+	if logs.count("user created") != 2 || logs.count("user_id=2") == 0 {
+		t.Errorf("log =\n%s\nwant a user created entry for each new user", logs.String())
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -90,14 +110,14 @@ func TestAPI(t *testing.T) {
 
 // TestMigrationsAreReproducible rolls every module back in reverse order and migrates again.
 func TestMigrationsAreReproducible(t *testing.T) {
-	a, _ := newApp(t)
+	a, _, _ := newApp(t, io.Discard)
 	ctx := t.Context()
 	for range 2 {
 		done, err := a.Migrator.Up(ctx)
-		if err != nil || len(done) != 2 {
-			t.Fatalf("Up = %v, %v; want both modules applied", done, err)
+		if err != nil || len(done) != 3 {
+			t.Fatalf("Up = %v, %v; want all three modules applied", done, err)
 		}
-		for _, module := range []cluvarc.ModuleID{"order", "user"} {
+		for _, module := range []cluvarc.ModuleID{"order", "user", "framework.queue"} {
 			if _, err := a.Migrator.Rollback(ctx, module, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -108,16 +128,41 @@ func TestMigrationsAreReproducible(t *testing.T) {
 // waitAddr waits until the server has started listening, since Run starts it in the background.
 func waitAddr(t *testing.T, addr func() net.Addr) string {
 	t.Helper()
+	waitFor(t, "the server to listen", func() bool { return addr() != nil })
+	return addr().String()
+}
+
+// waitFor polls cond for up to 5 seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if a := addr(); a != nil {
-			return a.String()
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("server did not start listening")
-	return ""
 }
+
+// lockedBuffer collects log output written by concurrent requests and jobs.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) count(s string) int { return strings.Count(b.String(), s) }
 
 func call(t *testing.T, method, url, body string) (int, string) {
 	t.Helper()

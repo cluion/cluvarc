@@ -1,0 +1,164 @@
+// Package storage defines the file storage contract and a local disk confined to one directory.
+package storage
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// Disk stores files by slash-separated relative path.
+// Open, Exists and Delete report a missing file with an error matching fs.ErrNotExist, except that Exists returns false.
+type Disk interface {
+	Put(ctx context.Context, path string, r io.Reader) error
+	Open(ctx context.Context, path string) (io.ReadCloser, error)
+	Exists(ctx context.Context, path string) (bool, error)
+	Delete(ctx context.Context, path string) error
+}
+
+// Local is a Disk in a local directory; os.Root keeps every operation inside it, even through symbolic links.
+type Local struct {
+	dir string
+}
+
+// NewLocal returns a disk rooted at dir, creating the directory if it does not exist.
+func NewLocal(dir string) (*Local, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	return &Local{dir: abs}, nil
+}
+
+// checkPath accepts relative slash-separated paths without .., empty parts or parts that start with a dot.
+// Dot parts are refused so files such as .env cannot be written and Put's temporary files stay private.
+func checkPath(p string) error {
+	if !fs.ValidPath(p) || p == "." || strings.Contains(p, `\`) {
+		return fmt.Errorf("storage: invalid path %q", p)
+	}
+	for part := range strings.SplitSeq(p, "/") {
+		if strings.HasPrefix(part, ".") {
+			return fmt.Errorf("storage: invalid path %q: parts must not start with a dot", p)
+		}
+	}
+	return nil
+}
+
+// open validates p and opens the root; the caller closes it.
+func (l *Local) open(ctx context.Context, p string) (*os.Root, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkPath(p); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(l.dir)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	return root, nil
+}
+
+// Put writes r to p, creating parent directories; readers never see a partly written file.
+func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
+	root, err := l.open(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := path.Dir(p)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("storage: put %s: %w", p, err)
+	}
+	tmp := path.Join(dir, ".tmp-"+rand.Text())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("storage: put %s: %w", p, err)
+	}
+	_, err = io.Copy(f, r)
+	if err == nil {
+		// Flush the data before the rename, so a crash cannot leave an empty file under the final name.
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, p)
+	}
+	if err != nil {
+		// The temporary file is useless now; a failed removal leaves only a hidden file behind.
+		_ = root.Remove(tmp)
+		return fmt.Errorf("storage: put %s: %w", p, err)
+	}
+	return nil
+}
+
+// Open opens the file at p for reading.
+func (l *Local) Open(ctx context.Context, p string) (io.ReadCloser, error) {
+	root, err := l.open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(p)
+	if err != nil {
+		return nil, fmt.Errorf("storage: open %s: %w", p, err)
+	}
+	info, err := f.Stat()
+	if err == nil && info.IsDir() {
+		err = errors.New("is a directory")
+	}
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("storage: open %s: %w", p, err)
+	}
+	return f, nil
+}
+
+// Exists reports whether p is a file.
+func (l *Local) Exists(ctx context.Context, p string) (bool, error) {
+	root, err := l.open(ctx, p)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	info, err := root.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("storage: stat %s: %w", p, err)
+	}
+	return !info.IsDir(), nil
+}
+
+// Delete removes the file at p; directories are not removed.
+func (l *Local) Delete(ctx context.Context, p string) error {
+	root, err := l.open(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(p)
+	if err == nil && info.IsDir() {
+		err = errors.New("is a directory")
+	}
+	if err == nil {
+		err = root.Remove(p)
+	}
+	if err != nil {
+		return fmt.Errorf("storage: delete %s: %w", p, err)
+	}
+	return nil
+}

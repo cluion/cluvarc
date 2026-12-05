@@ -1,0 +1,447 @@
+package queue_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/internal/dbtest"
+	"go.cluion.com/cluvarc/queue"
+)
+
+var discard = slog.New(slog.DiscardHandler)
+
+// jobRow reads cluvarc_jobs to check what the worker recorded.
+type jobRow struct {
+	ID            int64  `db:"id,pk"`
+	Job           string `db:"job"`
+	Status        string `db:"status"`
+	Attempts      int    `db:"attempts"`
+	LastError     string `db:"last_error"`
+	ReservedUntil int64  `db:"reserved_until"`
+}
+
+var jobRows = database.MustTable[jobRow]("cluvarc_jobs")
+
+func run(t *testing.T, fn func(t *testing.T, db *database.DB)) {
+	dbtest.Run(t, func(t *testing.T, db *database.DB) {
+		m, err := migration.New(db, queue.Migrations(db.Dialect()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Up(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		fn(t, db)
+	})
+}
+
+func newWorker(db *database.DB, opts ...queue.WorkerOption) *queue.Worker {
+	return queue.NewWorker(db, discard, append([]queue.WorkerOption{queue.PollInterval(10 * time.Millisecond)}, opts...)...)
+}
+
+// start runs w in the background; the returned function stops it and waits for Run to return.
+func start(t *testing.T, w *queue.Worker) (stop func()) {
+	t.Helper()
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	return func() {
+		t.Helper()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("worker did not stop")
+		}
+	}
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func rows(t *testing.T, db *database.DB) []jobRow {
+	t.Helper()
+	list, err := jobRows.Query(db).OrderBy("id", database.Asc).All(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+// recorder is a concurrency-safe list of handled payloads.
+type recorder[T any] struct {
+	mu   sync.Mutex
+	seen []T
+}
+
+func (r *recorder[T]) add(v T) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen = append(r.seen, v)
+}
+
+func (r *recorder[T]) list() []T {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.seen)
+}
+
+type greeting struct {
+	Name string `json:"name"`
+}
+
+var errBoom = errors.New("boom")
+
+func TestRunsDispatchedJobs(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		greet := queue.NewJob[greeting]("test.greet")
+		other := queue.NewJob[greeting]("test.other")
+		for _, name := range []string{"a", "b"} {
+			if err := greet.Dispatch(ctx, db, greeting{Name: name}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Transaction(ctx, func(tx *database.Tx) error { return greet.Dispatch(ctx, tx, greeting{Name: "committed"}) }); err != nil {
+			t.Fatal(err)
+		}
+		db.Transaction(ctx, func(tx *database.Tx) error {
+			greet.Dispatch(ctx, tx, greeting{Name: "rolled back"})
+			return errBoom
+		})
+		greet.Dispatch(ctx, db, greeting{Name: "later"}, queue.Delay(time.Hour))
+		other.Dispatch(ctx, db, greeting{Name: "unhandled"})
+
+		var got recorder[string]
+		w := newWorker(db, queue.Concurrency(2))
+		queue.Handle(w, greet, func(_ context.Context, g greeting) error {
+			got.add(g.Name)
+			return nil
+		})
+		stop := start(t, w)
+		eventually(t, "three greetings", func() bool { return len(got.list()) == 3 })
+		stop()
+
+		names := got.list()
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"a", "b", "committed"}) {
+			t.Fatalf("handled %v", names)
+		}
+		left := rows(t, db)
+		if len(left) != 2 || left[0].Job != "test.greet" || left[1].Job != "test.other" || left[0].Status != "pending" || left[1].Status != "pending" {
+			t.Fatalf("rows left = %+v; want the delayed and the unhandled job still pending", left)
+		}
+	})
+}
+
+func TestRetriesAndFailures(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		const backoff = 50 * time.Millisecond
+		job := queue.NewJob[string]("test.flaky", queue.MaxAttempts(3), queue.Backoff(backoff))
+		var mu sync.Mutex
+		calls := map[string][]time.Time{}
+		w := newWorker(db, queue.Concurrency(4))
+		queue.Handle(w, job, func(_ context.Context, kind string) error {
+			mu.Lock()
+			calls[kind] = append(calls[kind], time.Now())
+			n := len(calls[kind])
+			mu.Unlock()
+			switch kind {
+			case "third time lucky":
+				if n < 3 {
+					return errBoom
+				}
+				return nil
+			case "always fails":
+				return errBoom
+			case "permanent":
+				return queue.Permanent(errors.New("user is gone"))
+			case "panics":
+				panic("handler bug")
+			}
+			return nil
+		})
+		for _, kind := range []string{"third time lucky", "always fails", "permanent", "panics"} {
+			if err := job.Dispatch(ctx, db, kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A payload that does not decode into string can never succeed.
+		queue.NewJob[int]("test.flaky").Dispatch(ctx, db, 42)
+
+		stop := start(t, w)
+		eventually(t, "four failed jobs", func() bool {
+			failed, err := queue.Failed(ctx, db, 10)
+			return err == nil && len(failed) == 4
+		})
+		eventually(t, "the lucky job to finish", func() bool { return len(rows(t, db)) == 4 })
+
+		failed, err := queue.Failed(ctx, db, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []struct {
+			attempts int
+			err      string
+		}{{1, "decode payload"}, {3, "panic: handler bug"}, {1, "user is gone"}, {3, "boom"}}
+		for i, f := range failed {
+			if f.Attempts != want[i].attempts || !strings.Contains(f.Error, want[i].err) || f.FailedAt.IsZero() {
+				t.Errorf("failed[%d] = attempts %d, error %q; want %d, %q", i, f.Attempts, f.Error, want[i].attempts, want[i].err)
+			}
+		}
+		mu.Lock()
+		lucky := calls["third time lucky"]
+		mu.Unlock()
+		if len(lucky) != 3 || lucky[1].Sub(lucky[0]) < backoff || lucky[2].Sub(lucky[1]) < 2*backoff {
+			t.Fatalf("retries at %v; want 3 attempts spaced by %s, then %s", lucky, backoff, 2*backoff)
+		}
+
+		// Retry runs a failed job again with fresh attempts.
+		alwaysFails := failed[3].ID
+		if err := queue.Retry(ctx, db, alwaysFails); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the retried job to fail again", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(calls["always fails"]) == 6
+		})
+		stop()
+		if err := queue.Retry(ctx, db, 999999); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("Retry of a missing job = %v, want sql.ErrNoRows", err)
+		}
+	})
+}
+
+func TestShutdownReleasesRunningJob(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		job := queue.NewJob[int]("test.slow")
+		started := make(chan struct{})
+		var once sync.Once
+		w := newWorker(db)
+		queue.Handle(w, job, func(ctx context.Context, _ int) error {
+			once.Do(func() { close(started) })
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		job.Dispatch(t.Context(), db, 1)
+		stop := start(t, w)
+		<-started
+		stop()
+		got := rows(t, db)
+		if len(got) != 1 || got[0].Status != "pending" || got[0].Attempts != 0 || got[0].ReservedUntil != 0 {
+			t.Fatalf("rows = %+v; an interrupted job goes back to pending without using an attempt", got)
+		}
+	})
+}
+
+func TestPermanentFailureDuringShutdownIsKept(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		job := queue.NewJob[int]("test.give_up")
+		started := make(chan struct{})
+		w := newWorker(db)
+		queue.Handle(w, job, func(ctx context.Context, _ int) error {
+			close(started)
+			<-ctx.Done()
+			return queue.Permanent(errors.New("gave up"))
+		})
+		job.Dispatch(t.Context(), db, 1)
+		stop := start(t, w)
+		<-started
+		stop()
+		if got := rows(t, db); len(got) != 1 || got[0].Status != "failed" || !strings.Contains(got[0].LastError, "gave up") {
+			t.Fatalf("rows = %+v; a permanent failure stays failed even during shutdown", got)
+		}
+	})
+}
+
+func TestReclaimsStaleJobsFirst(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		job := queue.NewJob[int]("test.order")
+		job.Dispatch(ctx, db, 1)
+		job.Dispatch(ctx, db, 2)
+		// Job 2 belongs to a worker that died; job 1 is ready and older.
+		expired := time.Now().Add(-time.Second).UnixMilli()
+		if _, err := jobRows.Query(db).Where("id", 2).Update(ctx, map[string]any{"status": "running", "attempts": 1, "reserved_until": expired}); err != nil {
+			t.Fatal(err)
+		}
+		var got recorder[int]
+		w := newWorker(db)
+		queue.Handle(w, job, func(_ context.Context, n int) error {
+			got.add(n)
+			return nil
+		})
+		stop := start(t, w)
+		eventually(t, "both jobs to finish", func() bool { return len(rows(t, db)) == 0 })
+		stop()
+		if !slices.Equal(got.list(), []int{2, 1}) {
+			t.Fatalf("handled %v, want the abandoned job first", got.list())
+		}
+	})
+}
+
+func TestReclaimsJobsOfStoppedWorkers(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		job := queue.NewJob[int]("test.abandoned", queue.MaxAttempts(2))
+		job.Dispatch(ctx, db, 1)
+		job.Dispatch(ctx, db, 2)
+		// Pretend a worker took both and died: job 1 has an attempt left, job 2 does not.
+		expired := time.Now().Add(-time.Second).UnixMilli()
+		for id, attempts := range map[int64]int{1: 1, 2: 2} {
+			if _, err := jobRows.Query(db).Where("id", id).Update(ctx, map[string]any{"status": "running", "attempts": attempts, "reserved_until": expired}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got recorder[int]
+		w := newWorker(db)
+		queue.Handle(w, job, func(_ context.Context, n int) error {
+			got.add(n)
+			return nil
+		})
+		stop := start(t, w)
+		eventually(t, "the abandoned jobs to be settled", func() bool {
+			left := rows(t, db)
+			return len(left) == 1 && left[0].Status == "failed"
+		})
+		stop()
+		if !slices.Equal(got.list(), []int{1}) {
+			t.Fatalf("handled %v, want only the job with an attempt left", got.list())
+		}
+		if left := rows(t, db); !strings.Contains(left[0].LastError, "worker stopped") || left[0].Attempts != 2 {
+			t.Fatalf("row = %+v", left[0])
+		}
+	})
+}
+
+func TestConcurrentWorkersRunEachJobOnce(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		job := queue.NewJob[int]("test.count")
+		const total = 40
+		for i := range total {
+			if err := job.Dispatch(t.Context(), db, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got recorder[int]
+		var stops []func()
+		for range 2 {
+			w := newWorker(db, queue.Concurrency(4))
+			queue.Handle(w, job, func(_ context.Context, n int) error {
+				got.add(n)
+				return nil
+			})
+			stops = append(stops, start(t, w))
+		}
+		eventually(t, "every job", func() bool { return len(rows(t, db)) == 0 })
+		for _, stop := range stops {
+			stop()
+		}
+		seen := got.list()
+		slices.Sort(seen)
+		if len(seen) != total || len(slices.Compact(seen)) != total {
+			t.Fatalf("handled %d jobs (%d distinct), want each of %d exactly once", len(got.list()), len(slices.Compact(seen)), total)
+		}
+	})
+}
+
+func TestStartReportsSetupErrors(t *testing.T) {
+	db := dbtest.Open(t, database.SQLite)
+	ok := queue.NewJob[int]("test.ok")
+	tests := []struct {
+		name  string
+		setup func() *queue.Worker
+		want  string
+	}{
+		{"no jobs", func() *queue.Worker { return newWorker(db) }, "no jobs"},
+		{"bad options", func() *queue.Worker {
+			w := queue.NewWorker(db, discard, queue.Concurrency(0), queue.PollInterval(0))
+			queue.Handle(w, ok, func(context.Context, int) error { return nil })
+			return w
+		}, "Concurrency must be at least 1"},
+		{"nil handler", func() *queue.Worker {
+			w := newWorker(db)
+			queue.Handle(w, ok, nil)
+			return w
+		}, "nil handler"},
+		{"twice", func() *queue.Worker {
+			w := newWorker(db)
+			queue.Handle(w, ok, func(context.Context, int) error { return nil })
+			queue.Handle(w, ok, func(context.Context, int) error { return nil })
+			return w
+		}, "registered twice"},
+		{"zero job", func() *queue.Worker {
+			w := newWorker(db)
+			queue.Handle(w, queue.Job[int]{}, func(context.Context, int) error { return nil })
+			return w
+		}, "not made by NewJob"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.setup().Start(t.Context()); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Start = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewJobRejectsBadDefinitions(t *testing.T) {
+	for name, make := range map[string]func(){
+		"empty name":     func() { queue.NewJob[int]("") },
+		"uppercase name": func() { queue.NewJob[int]("User.Send") },
+		"empty part":     func() { queue.NewJob[int]("user..send") },
+		"zero attempts":  func() { queue.NewJob[int]("a", queue.MaxAttempts(0)) },
+		"zero backoff":   func() { queue.NewJob[int]("a", queue.Backoff(0)) },
+		"zero timeout":   func() { queue.NewJob[int]("a", queue.Timeout(0)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("NewJob should panic")
+				}
+			}()
+			make()
+		})
+	}
+}
+
+func TestDispatchErrors(t *testing.T) {
+	db := dbtest.Open(t, database.SQLite)
+	if err := queue.NewJob[int]("test.a").Dispatch(t.Context(), db, 1, queue.Delay(-time.Second)); err == nil {
+		t.Fatal("a negative delay should be rejected")
+	}
+	if err := queue.NewJob[chan int]("test.b").Dispatch(t.Context(), db, make(chan int)); err == nil {
+		t.Fatal("a payload that cannot be encoded should be rejected")
+	}
+	if err := queue.NewJob[int]("test.c").Dispatch(t.Context(), db, 1); err == nil || !strings.Contains(err.Error(), "queue: dispatch test.c") {
+		t.Fatalf("dispatch without the jobs table = %v, want a dispatch error", err)
+	}
+	if !errors.Is(queue.Permanent(errBoom), errBoom) || queue.Permanent(nil) != nil {
+		t.Fatal("Permanent must wrap its error and keep nil as nil")
+	}
+}

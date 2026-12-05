@@ -1,0 +1,248 @@
+package queue
+
+import (
+	"context"
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"time"
+
+	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/database"
+)
+
+// reservationGrace is how long past its timeout a running job stays reserved before another worker may take it over.
+const reservationGrace = time.Minute
+
+// claimBatch is how many candidate jobs one claim looks at.
+const claimBatch = 10
+
+// Worker runs the jobs registered with Handle; it is a module whose Run processes jobs until ctx is canceled.
+type Worker struct {
+	db          *database.DB
+	log         *slog.Logger
+	concurrency int
+	poll        time.Duration
+	handlers    map[string]handler
+	errs        []error
+}
+
+type handler struct {
+	cfg jobConfig
+	run func(ctx context.Context, payload []byte) error
+}
+
+// WorkerOption configures a Worker.
+type WorkerOption func(*Worker)
+
+// Concurrency sets how many jobs run at the same time, 1 by default.
+func Concurrency(n int) WorkerOption { return func(w *Worker) { w.concurrency = n } }
+
+// PollInterval sets how long the worker waits before looking again when no job is ready, 1 second by default.
+func PollInterval(d time.Duration) WorkerOption { return func(w *Worker) { w.poll = d } }
+
+// NewWorker creates a worker on db; log receives job failures. Option errors are reported by Start.
+func NewWorker(db *database.DB, log *slog.Logger, opts ...WorkerOption) *Worker {
+	if db == nil || log == nil {
+		panic("queue: NewWorker requires a database and a logger")
+	}
+	w := &Worker{db: db, log: log, concurrency: 1, poll: time.Second, handlers: make(map[string]handler)}
+	for _, opt := range opts {
+		opt(w)
+	}
+	if w.concurrency < 1 {
+		w.errs = append(w.errs, fmt.Errorf("queue: Concurrency must be at least 1, got %d", w.concurrency))
+	}
+	if w.poll <= 0 {
+		w.errs = append(w.errs, fmt.Errorf("queue: PollInterval must be positive, got %s", w.poll))
+	}
+	return w
+}
+
+// Handle registers fn to run job; call it before the app runs. Registration errors are reported by Start.
+func Handle[T any](w *Worker, job Job[T], fn func(ctx context.Context, payload T) error) {
+	switch {
+	case job.name == "":
+		w.errs = append(w.errs, errors.New("queue: Handle with a job not made by NewJob"))
+		return
+	case fn == nil:
+		w.errs = append(w.errs, fmt.Errorf("queue: Handle %s: nil handler", job.name))
+		return
+	}
+	if _, dup := w.handlers[job.name]; dup {
+		w.errs = append(w.errs, fmt.Errorf("queue: Handle %s: registered twice", job.name))
+		return
+	}
+	w.handlers[job.name] = handler{cfg: job.cfg, run: func(ctx context.Context, payload []byte) error {
+		var v T
+		if err := json.Unmarshal(payload, &v); err != nil {
+			return Permanent(fmt.Errorf("decode payload: %w", err))
+		}
+		return fn(ctx, v)
+	}}
+}
+
+func (w *Worker) ID() cluvarc.ModuleID { return ModuleID }
+
+// Start reports configuration and registration errors before any job runs.
+func (w *Worker) Start(context.Context) error {
+	if len(w.errs) > 0 {
+		return errors.Join(w.errs...)
+	}
+	if len(w.handlers) == 0 {
+		return errNoHandlers
+	}
+	return nil
+}
+
+// Stop has nothing to release; Run has already returned when it is called.
+func (w *Worker) Stop(context.Context) error { return nil }
+
+// Run claims and runs jobs until ctx is canceled, then cancels the running jobs and waits for them to return.
+func (w *Worker) Run(ctx context.Context) error {
+	names := make([]any, 0, len(w.handlers))
+	for _, name := range slices.Sorted(maps.Keys(w.handlers)) {
+		names = append(names, name)
+	}
+	slots := make(chan struct{}, w.concurrency)
+	var running sync.WaitGroup
+	defer running.Wait()
+	for {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
+		r, ok, err := w.claim(ctx, names)
+		if !ok {
+			<-slots
+			if err != nil && ctx.Err() == nil {
+				w.log.ErrorContext(ctx, "queue: claim jobs", "error", err)
+			}
+			if !sleep(ctx, w.poll) {
+				return nil
+			}
+			continue
+		}
+		running.Go(func() {
+			defer func() { <-slots }()
+			w.process(ctx, r)
+		})
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// claim reserves a running job whose reservation expired because its worker stopped, or else one ready job.
+// The conditional UPDATE only succeeds for one worker, so the same job is never claimed twice.
+// MySQL counts changed rows rather than matched rows; each conditional UPDATE here changes status or attempts, so the count stays correct.
+func (w *Worker) claim(ctx context.Context, names []any) (record, bool, error) {
+	now := time.Now().UnixMilli()
+	q := jobs.Query(w.db).WhereIn("job", names...).OrderBy("id", database.Asc).Limit(claimBatch)
+	ready, err := q.Where("status", statusPending).WhereOp("available_at", database.Le, now).All(ctx)
+	if err != nil {
+		return record{}, false, err
+	}
+	stale, err := q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, now).All(ctx)
+	if err != nil {
+		return record{}, false, err
+	}
+	// Abandoned jobs go first; otherwise a busy queue would keep them waiting forever.
+	for _, r := range append(stale, ready...) {
+		h := w.handlers[r.Job]
+		until := now + (h.cfg.timeout + reservationGrace).Milliseconds()
+		n, err := jobs.Query(w.db).Where("id", r.ID).Where("status", r.Status).Where("attempts", r.Attempts).
+			Update(ctx, map[string]any{"status": statusRunning, "attempts": r.Attempts + 1, "reserved_until": until})
+		if err != nil {
+			return record{}, false, err
+		}
+		if n == 1 {
+			r.Status, r.Attempts, r.ReservedUntil = statusRunning, r.Attempts+1, until
+			return r, true, nil
+		}
+	}
+	return record{}, false, nil
+}
+
+// process runs one claimed job and records the outcome.
+func (w *Worker) process(ctx context.Context, r record) {
+	h := w.handlers[r.Job]
+	log := w.log.With("job", r.Job, "job_id", r.ID, "attempt", r.Attempts)
+	// The outcome must be recorded even while shutting down.
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if r.Attempts > h.cfg.maxAttempts {
+		log.ErrorContext(ctx, "queue: job abandoned by a stopped worker")
+		w.finish(bg, log, r, map[string]any{"status": statusFailed, "attempts": h.cfg.maxAttempts,
+			"last_error": "worker stopped before the job finished", "failed_at": time.Now().UnixMilli()})
+		return
+	}
+	runCtx, cancelRun := context.WithTimeout(ctx, h.cfg.timeout)
+	err := runHandler(runCtx, h, r.Payload)
+	cancelRun()
+	now := time.Now()
+	var permanent permanentError
+	isPermanent := errors.As(err, &permanent)
+	switch {
+	case err == nil:
+		n, err := jobs.Query(w.db).Where("id", r.ID).Where("attempts", r.Attempts).Delete(bg)
+		if err != nil || n == 0 {
+			log.ErrorContext(ctx, "queue: remove finished job", "error", err, "removed", n)
+		}
+	case ctx.Err() != nil && !isPermanent:
+		log.InfoContext(ctx, "queue: job interrupted by shutdown; it will run again", "error", err)
+		w.finish(bg, log, r, map[string]any{"status": statusPending, "attempts": r.Attempts - 1,
+			"available_at": now.UnixMilli(), "reserved_until": 0})
+	case isPermanent || r.Attempts >= h.cfg.maxAttempts:
+		log.ErrorContext(ctx, "queue: job failed", "error", err)
+		w.finish(bg, log, r, map[string]any{"status": statusFailed, "last_error": err.Error(), "failed_at": now.UnixMilli()})
+	default:
+		delay := backoff(h.cfg.backoff, r.Attempts)
+		log.WarnContext(ctx, "queue: job failed; retrying", "error", err, "retry_in", delay)
+		w.finish(bg, log, r, map[string]any{"status": statusPending, "available_at": now.Add(delay).UnixMilli(),
+			"reserved_until": 0, "last_error": err.Error()})
+	}
+}
+
+// finish updates the job only if this worker still holds it.
+func (w *Worker) finish(ctx context.Context, log *slog.Logger, r record, set map[string]any) {
+	n, err := jobs.Query(w.db).Where("id", r.ID).Where("status", statusRunning).Where("attempts", r.Attempts).Update(ctx, set)
+	if err != nil || n == 0 {
+		log.ErrorContext(ctx, "queue: record job outcome; the job will run again after its reservation expires", "error", err, "updated", n)
+	}
+}
+
+func runHandler(ctx context.Context, h handler, payload string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return h.run(ctx, []byte(payload))
+}
+
+// backoff doubles base for each earlier attempt, up to maxBackoff.
+func backoff(base time.Duration, attempt int) time.Duration {
+	d := base
+	for range attempt - 1 {
+		if d >= maxBackoff/2 {
+			return maxBackoff
+		}
+		d *= 2
+	}
+	return min(d, maxBackoff)
+}

@@ -6,10 +6,14 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"log/slog"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
+	"go.cluion.com/cluvarc/events"
+	"go.cluion.com/cluvarc/examples/api/modules/user/usercontract"
+	"go.cluion.com/cluvarc/storage"
 )
 
 // ErrNotFound reports that the user does not exist.
@@ -29,12 +33,15 @@ var migrations embed.FS
 
 // Module is the user module.
 type Module struct {
-	db *database.DB
+	db   *database.DB
+	bus  *events.Bus
+	disk storage.Disk
+	log  *slog.Logger
 }
 
-// New creates the user module.
-func New(db *database.DB) *Module {
-	return &Module{db: db}
+// New creates the user module; it publishes its events on bus and writes welcome messages to disk.
+func New(db *database.DB, bus *events.Bus, disk storage.Disk, log *slog.Logger) *Module {
+	return &Module{db: db, bus: bus, disk: disk, log: log}
 }
 
 func (m *Module) ID() cluvarc.ModuleID { return "user" }
@@ -44,11 +51,24 @@ func (m *Module) Migrations() migration.Source {
 	return migration.Source{Module: m.ID(), FS: migrations, Dir: "migrations"}
 }
 
-// Create stores a new user and returns it with its generated ID.
+// Create stores a new user, queues its welcome message in the same transaction and then publishes usercontract.Created.
 func (m *Module) Create(ctx context.Context, name, email string) (User, error) {
 	u := User{Name: name, Email: email}
-	err := users.Insert(ctx, m.db, &u)
-	return u, err
+	err := m.db.Transaction(ctx, func(tx *database.Tx) error {
+		if err := users.Insert(ctx, tx, &u); err != nil {
+			return err
+		}
+		return SendWelcome.Dispatch(ctx, tx, Welcome{UserID: u.ID})
+	})
+	if err != nil {
+		return User{}, err
+	}
+	// Listeners run right away, so the event is published only after the commit.
+	// The user exists by now, so a failed listener is logged rather than failing the request.
+	if err := events.Publish(ctx, m.bus, usercontract.Created{UserID: u.ID}); err != nil {
+		m.log.ErrorContext(ctx, "user: listeners of Created failed", "user_id", u.ID, "error", err)
+	}
+	return u, nil
 }
 
 // Find returns the user with the given ID, or ErrNotFound.

@@ -1,6 +1,6 @@
 // Command api runs the modular HTTP API example, or migrates its database.
 //
-//	api [serve]                        serve HTTP until SIGINT or SIGTERM
+//	api [serve]                        serve HTTP, run queued jobs and scheduled tasks until SIGINT or SIGTERM
 //	api migrate up [module]            apply pending migrations, of every module or one
 //	api migrate status                 list every migration and its state
 //	api migrate rollback module [n]    roll back the module's last n migrations, 1 by default
@@ -24,12 +24,13 @@ import (
 	"go.cluion.com/cluvarc/config"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/examples/api/bootstrap"
+	"go.cluion.com/cluvarc/logging"
 )
 
 var errUsage = errors.New("usage: api [serve] | api migrate up [module] | api migrate status | api migrate rollback module [n]")
 
 func main() {
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log := logging.New(os.Stderr, logging.Options{})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, log, os.Args[1:])
 	stop()

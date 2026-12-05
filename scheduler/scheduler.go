@@ -1,0 +1,174 @@
+// Package scheduler runs tasks on cron expressions, daily times or fixed intervals.
+// Run one scheduler per schedule: several processes with the same tasks would each run them.
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.cluion.com/cluvarc"
+)
+
+// Scheduler is a module whose Run starts each task at its scheduled times until ctx is canceled.
+type Scheduler struct {
+	log   *slog.Logger
+	loc   *time.Location
+	tasks []*task
+	names map[string]bool
+	errs  []error
+}
+
+type task struct {
+	name    string
+	sched   schedule
+	fn      func(context.Context) error
+	running atomic.Bool
+}
+
+// Option configures a Scheduler.
+type Option func(*Scheduler)
+
+// In sets the time zone for cron and daily schedules, UTC by default.
+func In(loc *time.Location) Option { return func(s *Scheduler) { s.loc = loc } }
+
+// New creates a scheduler; log receives task failures and skipped runs. Setup errors are reported by Start.
+func New(log *slog.Logger, opts ...Option) *Scheduler {
+	if log == nil {
+		panic("scheduler: New requires a logger")
+	}
+	s := &Scheduler{log: log, loc: time.UTC, names: make(map[string]bool)}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.loc == nil {
+		s.errs = append(s.errs, errors.New("scheduler: In requires a location"))
+		s.loc = time.UTC
+	}
+	return s
+}
+
+// Cron runs fn at the times matched by a five-field cron expression such as "*/5 * * * *".
+func (s *Scheduler) Cron(name, expr string, fn func(context.Context) error) {
+	c, err := parseCron(expr)
+	s.add(name, c, err, fn)
+}
+
+// Daily runs fn every day at a time such as "03:30".
+func (s *Scheduler) Daily(name, at string, fn func(context.Context) error) {
+	c, err := parseDaily(at)
+	s.add(name, c, err, fn)
+}
+
+// Every runs fn every d, starting d after the scheduler starts.
+func (s *Scheduler) Every(name string, d time.Duration, fn func(context.Context) error) {
+	var err error
+	if d <= 0 {
+		err = fmt.Errorf("interval %s must be positive", d)
+	}
+	s.add(name, every(d), err, fn)
+}
+
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+
+func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.Context) error) {
+	switch {
+	case !namePattern.MatchString(name):
+		err = fmt.Errorf("scheduler: invalid task name %q", name)
+	case s.names[name]:
+		err = fmt.Errorf("scheduler: task %s is added twice", name)
+	case err != nil:
+		err = fmt.Errorf("scheduler: task %s: %w", name, err)
+	case fn == nil:
+		err = fmt.Errorf("scheduler: task %s: nil function", name)
+	case sched.next(time.Now().In(s.loc)).IsZero():
+		err = fmt.Errorf("scheduler: task %s never runs", name)
+	}
+	if err != nil {
+		s.errs = append(s.errs, err)
+		return
+	}
+	s.names[name] = true
+	s.tasks = append(s.tasks, &task{name: name, sched: sched, fn: fn})
+}
+
+func (s *Scheduler) ID() cluvarc.ModuleID { return "framework.scheduler" }
+
+// Start reports every setup error before any task runs.
+func (s *Scheduler) Start(context.Context) error {
+	if len(s.errs) > 0 {
+		return errors.Join(s.errs...)
+	}
+	if len(s.tasks) == 0 {
+		return errors.New("scheduler: no tasks; add them with Cron, Daily or Every")
+	}
+	return nil
+}
+
+// Stop has nothing to release; Run has already returned when it is called.
+func (s *Scheduler) Stop(context.Context) error { return nil }
+
+// Run starts tasks when they are due until ctx is canceled, then cancels the running tasks and waits for them.
+// A task still running at its next time is skipped for that time; times missed while the process was down are not caught up.
+func (s *Scheduler) Run(ctx context.Context) error {
+	now := time.Now().In(s.loc)
+	due := make([]time.Time, len(s.tasks))
+	for i, t := range s.tasks {
+		due[i] = t.sched.next(now)
+	}
+	var running sync.WaitGroup
+	defer running.Wait()
+	for {
+		first := due[0]
+		for _, d := range due[1:] {
+			if d.Before(first) {
+				first = d
+			}
+		}
+		timer := time.NewTimer(time.Until(first))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+		now = time.Now().In(s.loc)
+		for i, t := range s.tasks {
+			if due[i].After(now) {
+				continue
+			}
+			s.start(ctx, &running, t)
+			if due[i] = t.sched.next(due[i]); !due[i].After(now) {
+				due[i] = t.sched.next(now)
+			}
+		}
+	}
+}
+
+func (s *Scheduler) start(ctx context.Context, running *sync.WaitGroup, t *task) {
+	if !t.running.CompareAndSwap(false, true) {
+		s.log.WarnContext(ctx, "scheduler: previous run is still going; skipping this one", "task", t.name)
+		return
+	}
+	running.Go(func() {
+		defer t.running.Store(false)
+		if err := call(ctx, t); err != nil {
+			s.log.ErrorContext(ctx, "scheduler: task failed", "task", t.name, "error", err)
+		}
+	})
+}
+
+func call(ctx context.Context, t *task) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return t.fn(ctx)
+}
