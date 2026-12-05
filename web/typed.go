@@ -1,0 +1,123 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+)
+
+// DefaultMaxBodySize is the default limit for a typed handler's JSON request body, 1 MiB.
+const DefaultMaxBodySize = 1 << 20
+
+// TypedOption configures a typed handler.
+type TypedOption func(*typedConfig)
+
+type typedConfig struct {
+	status       int
+	maxBody      int64
+	allowUnknown bool
+}
+
+// Status sets the success status, 200 by default; 204 sends no body and requires struct{} as the output type.
+func Status(code int) TypedOption {
+	return func(c *typedConfig) { c.status = code }
+}
+
+// MaxBodySize sets the request body limit in bytes; larger bodies get 413.
+func MaxBodySize(n int64) TypedOption {
+	return func(c *typedConfig) { c.maxBody = n }
+}
+
+// AllowUnknownFields accepts JSON members that In does not declare; by default they are rejected with 400.
+func AllowUnknownFields() TypedOption {
+	return func(c *typedConfig) { c.allowUnknown = true }
+}
+
+type validator interface {
+	Validate() error
+}
+
+// Get registers a typed handler for GET, which also answers HEAD.
+// In is bound from path, query and header tags; GET handlers cannot read a body.
+func Get[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
+	typed(r, http.MethodGet, path, fn, opts)
+}
+
+// Post registers a typed handler for POST.
+func Post[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
+	typed(r, http.MethodPost, path, fn, opts)
+}
+
+// Put registers a typed handler for PUT.
+func Put[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
+	typed(r, http.MethodPut, path, fn, opts)
+}
+
+// Patch registers a typed handler for PATCH.
+func Patch[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
+	typed(r, http.MethodPatch, path, fn, opts)
+}
+
+// Delete registers a typed handler for DELETE.
+func Delete[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
+	typed(r, http.MethodDelete, path, fn, opts)
+}
+
+func typed[In, Out any](r *Router, method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) {
+	r.add(method, path, func(full string) (Handler, error) {
+		return newTyped(method, full, fn, opts)
+	})
+}
+
+// newTyped analyzes In once at registration and returns the handler that binds, validates, calls fn and writes Out.
+// Fields tagged path, query or header come from those sources; other exported fields come from the JSON body.
+// If In or *In has a Validate() error method, it runs after binding; return validation.Errors from it to get 422.
+func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) (Handler, error) {
+	if fn == nil {
+		return nil, errors.New("nil handler")
+	}
+	cfg := typedConfig{status: http.StatusOK, maxBody: DefaultMaxBodySize}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("nil option")
+		}
+		opt(&cfg)
+	}
+	if cfg.status < 200 || cfg.status > 299 {
+		return nil, fmt.Errorf("status %d is not a 2xx success status", cfg.status)
+	}
+	if cfg.maxBody <= 0 {
+		return nil, fmt.Errorf("max body size %d must be positive", cfg.maxBody)
+	}
+	noBody := cfg.status == http.StatusNoContent
+	if noBody && reflect.TypeFor[Out]() != reflect.TypeFor[struct{}]() {
+		return nil, fmt.Errorf("status 204 sends no body, so the output type must be struct{}, not %s", reflect.TypeFor[Out]())
+	}
+	b, err := newBinder(reflect.TypeFor[In](), method, path)
+	if err != nil {
+		return nil, err
+	}
+	_, validates := any((*In)(nil)).(validator)
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var in In
+		if err := b.bind(w, r, reflect.ValueOf(&in).Elem(), &cfg); err != nil {
+			return err
+		}
+		if validates {
+			if err := any(&in).(validator).Validate(); err != nil {
+				return err
+			}
+		}
+		out, err := fn(r.Context(), in)
+		if err != nil {
+			return err
+		}
+		if noBody {
+			w.WriteHeader(cfg.status)
+			return nil
+		}
+		return JSON(w, cfg.status, out)
+	}, nil
+}

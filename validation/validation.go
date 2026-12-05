@@ -1,0 +1,48 @@
+// Package validation checks typed input with composable rules and reports field errors that are safe to show to clients.
+package validation
+
+import "strings"
+
+// Rule checks a value and returns an error whose message is safe to show to clients, such as "is required".
+type Rule[T any] func(v T) error
+
+// FieldError reports why one field is invalid.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// Errors lists invalid fields; web handlers respond to it with 422 Unprocessable Entity.
+type Errors []FieldError
+
+func (e Errors) Error() string {
+	msgs := make([]string, len(e))
+	for i, f := range e {
+		msgs[i] = f.Field + " " + f.Message
+	}
+	return "validation: " + strings.Join(msgs, "; ")
+}
+
+// Field checks v against rules in order, stops at the first failure, and returns nil when v is valid.
+func Field[T any](name string, v T, rules ...Rule[T]) *FieldError {
+	for _, rule := range rules {
+		if err := rule(v); err != nil {
+			return &FieldError{Field: name, Message: err.Error()}
+		}
+	}
+	return nil
+}
+
+// Check returns the failed fields as Errors, or nil when every field is valid.
+func Check(fields ...*FieldError) error {
+	var errs Errors
+	for _, f := range fields {
+		if f != nil {
+			errs = append(errs, *f)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs
+}

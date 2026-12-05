@@ -1,0 +1,201 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Route describes a registered route.
+type Route struct {
+	Method string
+	Path   string
+}
+
+// Router registers routes and middleware on top of http.ServeMux; groups share one route table.
+// Registration errors are collected and reported by Handler, so a bad route never fails silently.
+// A Router is meant to be set up by one goroutine; Handler freezes it.
+type Router struct {
+	table  *table
+	prefix string
+	mws    []Middleware
+	routed bool
+}
+
+type table struct {
+	log     *slog.Logger
+	routes  []route
+	errs    []error
+	handler http.Handler
+}
+
+type route struct {
+	method string
+	path   string
+	h      Handler
+	mws    []Middleware
+}
+
+// NewRouter creates a Router; log receives server errors and panics from handlers.
+func NewRouter(log *slog.Logger) *Router {
+	if log == nil {
+		panic("web: NewRouter requires a logger")
+	}
+	return &Router{table: &table{log: log}}
+}
+
+// Use adds middleware to this router or group; the first added runs outermost.
+// It must be called before any route or group is added here, so the middleware order is fixed and visible.
+func (r *Router) Use(mws ...Middleware) {
+	r.checkOpen()
+	if r.routed {
+		r.fail(fmt.Errorf("web: Use in %q after routes were added; add middleware first", r.where()))
+		return
+	}
+	if slices.ContainsFunc(mws, func(mw Middleware) bool { return mw == nil }) {
+		r.fail(fmt.Errorf("web: Use in %q: nil middleware", r.where()))
+		return
+	}
+	r.mws = append(r.mws, mws...)
+}
+
+// Group adds routes under prefix; middleware added inside fn applies only to the group and runs after the parent's.
+// An empty prefix groups routes only to share middleware.
+func (r *Router) Group(prefix string, fn func(r *Router)) {
+	r.checkOpen()
+	r.routed = true
+	if prefix != "" && (!strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/")) {
+		r.fail(fmt.Errorf("web: group prefix %q must start with / and must not end with /", prefix))
+		return
+	}
+	if fn == nil {
+		r.fail(fmt.Errorf("web: group %q: nil function", r.prefix+prefix))
+		return
+	}
+	fn(&Router{table: r.table, prefix: r.prefix + prefix, mws: slices.Clip(r.mws)})
+}
+
+// Get registers a native handler for GET, which also answers HEAD.
+func (r *Router) Get(path string, h Handler) { r.Handle(http.MethodGet, path, h) }
+
+// Post registers a native handler for POST.
+func (r *Router) Post(path string, h Handler) { r.Handle(http.MethodPost, path, h) }
+
+// Put registers a native handler for PUT.
+func (r *Router) Put(path string, h Handler) { r.Handle(http.MethodPut, path, h) }
+
+// Patch registers a native handler for PATCH.
+func (r *Router) Patch(path string, h Handler) { r.Handle(http.MethodPatch, path, h) }
+
+// Delete registers a native handler for DELETE.
+func (r *Router) Delete(path string, h Handler) { r.Handle(http.MethodDelete, path, h) }
+
+// Handle registers a native handler for method and path.
+// The path is appended to the group prefix and uses http.ServeMux wildcards such as {id} and {path...}.
+// A path ending in / matches only that exact path; use a {name...} wildcard to match a subtree.
+func (r *Router) Handle(method, path string, h Handler) {
+	r.add(method, path, func(string) (Handler, error) {
+		if h == nil {
+			return nil, errors.New("nil handler")
+		}
+		return h, nil
+	})
+}
+
+func (r *Router) add(method, path string, build func(full string) (Handler, error)) {
+	r.checkOpen()
+	r.routed = true
+	full, err := r.join(method, path)
+	var h Handler
+	if err == nil {
+		h, err = build(full)
+	}
+	if err != nil {
+		r.fail(fmt.Errorf("web: %s %s: %w", method, r.prefix+path, err))
+		return
+	}
+	r.table.routes = append(r.table.routes, route{method: method, path: full, h: h, mws: r.mws})
+}
+
+func (r *Router) join(method, path string) (string, error) {
+	if method == "" || strings.ContainsFunc(method, func(c rune) bool { return c < 'A' || c > 'Z' }) {
+		return "", fmt.Errorf("method %q must be uppercase letters", method)
+	}
+	full := r.prefix + path
+	if !strings.HasPrefix(full, "/") {
+		return "", errors.New("path must start with /")
+	}
+	if strings.HasSuffix(full, "/") {
+		full += "{$}"
+	}
+	return full, nil
+}
+
+// Routes lists the registered routes in registration order.
+func (r *Router) Routes() []Route {
+	routes := make([]Route, len(r.table.routes))
+	for i, rt := range r.table.routes {
+		routes[i] = Route{Method: rt.method, Path: rt.path}
+	}
+	return routes
+}
+
+// Handler freezes the routes and returns the http.Handler.
+// It returns every registration error together, including conflicts that http.ServeMux detects.
+func (r *Router) Handler() (http.Handler, error) {
+	t := r.table
+	if t.handler != nil {
+		return t.handler, nil
+	}
+	errs := slices.Clone(t.errs)
+	mux := http.NewServeMux()
+	for _, rt := range t.routes {
+		if err := register(mux, rt, t.log); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	t.handler = rootHandler{mux: mux, log: t.log}
+	return t.handler, nil
+}
+
+// registeredAt matches the registration site that http.ServeMux adds to conflict messages; it always points inside this package.
+var registeredAt = regexp.MustCompile(` \(registered at [^)]*\)`)
+
+func register(mux *http.ServeMux, rt route, log *slog.Logger) (err error) {
+	// http.ServeMux panics on invalid or conflicting patterns; report them as errors instead.
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("web: %s %s: %s", rt.method, rt.path, registeredAt.ReplaceAllString(fmt.Sprint(p), ""))
+		}
+	}()
+	h := rt.h
+	for _, mw := range slices.Backward(rt.mws) {
+		h = mw(h)
+	}
+	mux.Handle(rt.method+" "+rt.path, endpoint{h: h, log: log})
+	return nil
+}
+
+func (r *Router) checkOpen() {
+	if r.table.handler != nil {
+		panic("web: routes cannot change after Handler was called")
+	}
+}
+
+func (r *Router) fail(err error) {
+	r.table.errs = append(r.table.errs, err)
+}
+
+func (r *Router) where() string {
+	if r.prefix == "" {
+		return "/"
+	}
+	return r.prefix
+}
