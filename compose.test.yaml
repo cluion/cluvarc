@@ -1,0 +1,40 @@
+# Throwaway databases for integration tests; data lives in tmpfs and is lost when the containers stop.
+# Each test creates its own PostgreSQL schema or MySQL database, so the MySQL DSN uses root.
+# Start: docker compose -f compose.test.yaml up -d --wait
+# Then:  export CLUVARC_TEST_POSTGRES_DSN='postgres://cluvarc:cluvarc@127.0.0.1:55433/cluvarc_test?sslmode=disable'
+#        export CLUVARC_TEST_MYSQL_DSN='root:cluvarc@tcp(127.0.0.1:33307)/cluvarc_test?parseTime=true&multiStatements=true'
+name: cluvarc-test
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: cluvarc
+      POSTGRES_PASSWORD: cluvarc
+      POSTGRES_DB: cluvarc_test
+    ports:
+      - "127.0.0.1:55433:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cluvarc", "-d", "cluvarc_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4.11
+    environment:
+      MYSQL_ROOT_PASSWORD: cluvarc
+      MYSQL_DATABASE: cluvarc_test
+      MYSQL_USER: cluvarc
+      MYSQL_PASSWORD: cluvarc
+    ports:
+      - "127.0.0.1:33307:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ucluvarc", "-pcluvarc"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

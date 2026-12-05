@@ -3,11 +3,13 @@ package order
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
-	"sync"
 
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/migration"
 )
 
 // ErrUnknownUser reports that the ordering user does not exist.
@@ -15,35 +17,45 @@ var ErrUnknownUser = errors.New("order: unknown user")
 
 // Order is a placed order.
 type Order struct {
-	ID     int64 `json:"id"`
-	UserID int64 `json:"user_id"`
+	ID     int64 `json:"id" db:"id,pk"`
+	UserID int64 `json:"user_id" db:"user_id"`
 }
+
+var orders = database.MustTable[Order]("orders")
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 // Module is the order module.
 type Module struct {
-	users  UserReader
-	mu     sync.Mutex
-	nextID int64
+	db    *database.DB
+	users UserReader
 }
 
 // New creates the order module.
-func New(users UserReader) *Module {
-	return &Module{users: users}
+func New(db *database.DB, users UserReader) *Module {
+	return &Module{db: db, users: users}
 }
 
 func (m *Module) ID() cluvarc.ModuleID { return "order" }
 
-// Place creates an order for the user.
+// Migrations returns the module's schema migrations; they reference the users table, so user must migrate first.
+func (m *Module) Migrations() migration.Source {
+	return migration.Source{Module: m.ID(), FS: migrations, Dir: "migrations"}
+}
+
+// Place creates an order for the user; the user check and the insert run in one transaction.
 func (m *Module) Place(ctx context.Context, userID int64) (Order, error) {
-	ok, err := m.users.Exists(ctx, userID)
-	if err != nil {
-		return Order{}, fmt.Errorf("order: check user: %w", err)
-	}
-	if !ok {
-		return Order{}, fmt.Errorf("%w: %d", ErrUnknownUser, userID)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.nextID++
-	return Order{ID: m.nextID, UserID: userID}, nil
+	o := Order{UserID: userID}
+	err := m.db.Transaction(ctx, func(tx *database.Tx) error {
+		ok, err := m.users.Exists(ctx, tx, userID)
+		if err != nil {
+			return fmt.Errorf("order: check user: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("%w: %d", ErrUnknownUser, userID)
+		}
+		return orders.Insert(ctx, tx, &o)
+	})
+	return o, err
 }
