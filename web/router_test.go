@@ -235,6 +235,9 @@ func TestPanicBecomesInternalServerError(t *testing.T) {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
 	decodeProblem(t, rec)
+	if strings.Contains(rec.Body.String(), "kaboom") {
+		t.Fatalf("response leaks the panic value: %s", rec.Body)
+	}
 	if !strings.Contains(logs.String(), "kaboom") || !strings.Contains(logs.String(), "stack=") {
 		t.Fatalf("log should include the panic value and stack: %s", logs)
 	}

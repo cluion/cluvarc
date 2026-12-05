@@ -2,28 +2,40 @@
 package user
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
 	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
 
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/auth"
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/events"
 	"go.cluion.com/cluvarc/examples/api/modules/user/usercontract"
+	"go.cluion.com/cluvarc/password"
 	"go.cluion.com/cluvarc/storage"
 )
 
-// ErrNotFound reports that the user does not exist.
-var ErrNotFound = errors.New("user: not found")
+// Errors returned by the module.
+var (
+	ErrNotFound   = errors.New("user: not found")
+	ErrEmailTaken = errors.New("user: email is already registered")
+)
 
 // User is a registered user.
 type User struct {
 	ID    int64  `json:"id" db:"id,pk"`
 	Name  string `json:"name" db:"name"`
 	Email string `json:"email" db:"email"`
+	// PasswordHash is empty for users created before passwords existed; they cannot sign in.
+	PasswordHash string `json:"-" db:"password_hash"`
 }
 
 var users = database.MustTable[User]("users")
@@ -52,9 +64,14 @@ func (m *Module) Migrations() migration.Source {
 }
 
 // Create stores a new user, queues its welcome message in the same transaction and then publishes usercontract.Created.
-func (m *Module) Create(ctx context.Context, name, email string) (User, error) {
-	u := User{Name: name, Email: email}
+// The email is stored in lower case, so it is unique regardless of case.
+func (m *Module) Create(ctx context.Context, name, email, pw string) (User, error) {
+	// Hash before the transaction, so the deliberately slow hash does not hold a connection.
+	u := User{Name: name, Email: strings.ToLower(email), PasswordHash: password.Hash(pw)}
 	err := m.db.Transaction(ctx, func(tx *database.Tx) error {
+		if err := m.checkEmail(ctx, tx, u.Email, 0); err != nil {
+			return err
+		}
 		if err := users.Insert(ctx, tx, &u); err != nil {
 			return err
 		}
@@ -82,14 +99,58 @@ func (m *Module) List(ctx context.Context, limit, offset int) ([]User, error) {
 	return users.Query(m.db).OrderBy("id", database.Asc).Limit(limit).Offset(offset).All(ctx)
 }
 
-// Update replaces the user's fields, or returns ErrNotFound.
-func (m *Module) Update(ctx context.Context, u User) error {
-	return notFound(users.Update(ctx, m.db, u))
+// Update changes the user's name and email, or returns ErrNotFound; the password is left as it is.
+func (m *Module) Update(ctx context.Context, u User) (User, error) {
+	u.Email = strings.ToLower(u.Email)
+	if err := m.checkEmail(ctx, m.db, u.Email, u.ID); err != nil {
+		return User{}, err
+	}
+	n, err := users.Query(m.db).Where("id", u.ID).Update(ctx, map[string]any{"name": u.Name, "email": u.Email})
+	if err != nil {
+		return User{}, err
+	}
+	if n == 0 {
+		return User{}, ErrNotFound
+	}
+	return u, nil
 }
 
-// Delete deletes the user, or returns ErrNotFound.
+// Delete deletes the user and signs them out everywhere, or returns ErrNotFound.
 func (m *Module) Delete(ctx context.Context, id int64) error {
-	return notFound(users.Delete(ctx, m.db, id))
+	return m.db.Transaction(ctx, func(tx *database.Tx) error {
+		if err := notFound(users.Delete(ctx, tx, id)); err != nil {
+			return err
+		}
+		return auth.RevokeUser(ctx, tx, strconv.FormatInt(id, 10))
+	})
+}
+
+// checkEmail returns ErrEmailTaken when another user has the email; the unique index still guards against races.
+func (m *Module) checkEmail(ctx context.Context, q database.Executor, email string, self int64) error {
+	taken, err := users.Query(q).Where("email", email).WhereOp("id", database.Ne, self).Exists(ctx)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return ErrEmailTaken
+	}
+	return nil
+}
+
+// dummyHash is checked when no password is stored, so a login takes as long whether or not the email exists.
+var dummyHash = sync.OnceValue(func() string { return password.Hash(rand.Text()) })
+
+// Authenticate returns the ID of the user with this email and password; ok is false when they do not match.
+func (m *Module) Authenticate(ctx context.Context, email, pw string) (id int64, ok bool, err error) {
+	u, err := users.Query(m.db).Where("email", strings.ToLower(email)).First(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+	ok, err = password.Verify(cmp.Or(u.PasswordHash, dummyHash()), pw)
+	if err != nil || !ok || u.PasswordHash == "" {
+		return 0, false, err
+	}
+	return u.ID, true, nil
 }
 
 // Exists reports whether the user exists; q may be the caller's transaction.

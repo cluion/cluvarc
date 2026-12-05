@@ -8,7 +8,7 @@ import (
 	"reflect"
 )
 
-// DefaultMaxBodySize is the default limit for a typed handler's JSON request body, 1 MiB.
+// DefaultMaxBodySize is the default request body limit for every route, 1 MiB.
 const DefaultMaxBodySize = 1 << 20
 
 // TypedOption configures a typed handler.
@@ -25,7 +25,7 @@ func Status(code int) TypedOption {
 	return func(c *typedConfig) { c.status = code }
 }
 
-// MaxBodySize sets the request body limit in bytes; larger bodies get 413.
+// MaxBodySize sets this route's request body limit in bytes, overriding the router's BodyLimit; larger bodies get 413.
 func MaxBodySize(n int64) TypedOption {
 	return func(c *typedConfig) { c.maxBody = n }
 }
@@ -67,18 +67,18 @@ func Delete[In, Out any](r *Router, path string, fn func(context.Context, In) (O
 
 func typed[In, Out any](r *Router, method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) {
 	r.add(method, path, func(full string) (Handler, error) {
-		return newTyped(method, full, fn, opts)
+		return newTyped(method, full, fn, opts, r.table.maxBody)
 	})
 }
 
 // newTyped analyzes In once at registration and returns the handler that binds, validates, calls fn and writes Out.
 // Fields tagged path, query or header come from those sources; other exported fields come from the JSON body.
 // If In or *In has a Validate() error method, it runs after binding; return validation.Errors from it to get 422.
-func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) (Handler, error) {
+func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption, maxBody int64) (Handler, error) {
 	if fn == nil {
 		return nil, errors.New("nil handler")
 	}
-	cfg := typedConfig{status: http.StatusOK, maxBody: DefaultMaxBodySize}
+	cfg := typedConfig{status: http.StatusOK, maxBody: maxBody}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, errors.New("nil option")

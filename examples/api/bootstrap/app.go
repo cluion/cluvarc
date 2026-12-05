@@ -13,9 +13,12 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/auth"
+	"go.cluion.com/cluvarc/config"
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/events"
+	"go.cluion.com/cluvarc/examples/api/modules/account"
 	"go.cluion.com/cluvarc/examples/api/modules/app"
 	"go.cluion.com/cluvarc/examples/api/modules/order"
 	"go.cluion.com/cluvarc/examples/api/modules/user"
@@ -28,11 +31,13 @@ import (
 // Config is the example's application configuration.
 type Config struct {
 	HTTPAddr        string        `env:"HTTP_ADDR"`
-	DatabaseURL     string        `env:"DATABASE_URL"`
+	DatabaseURL     config.Secret `env:"DATABASE_URL"`
 	DBMaxOpenConns  int           `env:"DB_MAX_OPEN_CONNS"`
 	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT"`
 	// StorageDir holds the files the app writes, such as the welcome messages in outbox/.
 	StorageDir string `env:"STORAGE_DIR"`
+	// SessionSecure sends the session cookie over HTTPS only; turn it off for local development over plain HTTP.
+	SessionSecure bool `env:"SESSION_SECURE"`
 }
 
 // Validate checks the configuration before startup.
@@ -61,12 +66,13 @@ func DefaultConfig() Config {
 		DBMaxOpenConns:  10,
 		ShutdownTimeout: 10 * time.Second,
 		StorageDir:      filepath.Join(os.TempDir(), "cluvarc-api"),
+		SessionSecure:   true,
 	}
 }
 
 // OpenDB prepares the PostgreSQL pool; it connects when the app starts or a migration runs.
 func OpenDB(cfg Config) (*database.DB, error) {
-	sqlDB, err := sql.Open("pgx", cfg.DatabaseURL)
+	sqlDB, err := sql.Open("pgx", cfg.DatabaseURL.Reveal())
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -87,9 +93,17 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	var sessionOpts []auth.SessionOption
+	if !cfg.SessionSecure {
+		sessionOpts = append(sessionOpts, auth.InsecureCookie())
+	}
+	sessions := auth.NewSessions(db, sessionOpts...)
+	tokens := auth.NewTokens(db)
+
 	bus := events.NewBus()
 	home := app.New(db, log)
 	users := user.New(db, bus, disk, log)
+	accounts := account.New(users, sessions, tokens)
 	orders := order.New(db, users)
 
 	events.Listen(bus, home.UserCreated)
@@ -99,15 +113,20 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 
 	tasks := scheduler.New(log)
 	tasks.Cron("app.report_failed_jobs", "0 * * * *", home.ReportFailedJobs)
+	tasks.Daily("auth.prune_sessions", "03:00", sessions.Prune)
+	tasks.Daily("auth.prune_tokens", "03:00", tokens.Prune)
 
-	// Users dispatch jobs, so the jobs table comes first; orders migrate after the users table they reference.
-	migrator, err := migration.New(db, queue.Migrations(db.Dialect()), users.Migrations(), orders.Migrations())
+	// Framework tables come first; orders migrate after the users table they reference.
+	migrator, err := migration.New(db, queue.Migrations(db.Dialect()), auth.Migrations(db.Dialect()), users.Migrations(), orders.Migrations())
 	if err != nil {
 		return nil, err
 	}
 
 	router := web.NewRouter(log)
+	// Identify the caller by API token first, then by session cookie; routes decide whether a caller is required.
+	router.Use(tokens.Middleware, sessions.Middleware)
 	home.Routes(router)
+	accounts.Routes(router)
 	router.Group("/users", users.Routes)
 	router.Group("/orders", orders.Routes)
 	h, err := router.Handler()
@@ -118,7 +137,7 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 
 	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
 	// The database starts first and stops last, after the server, the scheduler and the worker have returned.
-	if err := a.Register(db, home, users, orders, worker, tasks, server); err != nil {
+	if err := a.Register(db, home, users, accounts, orders, worker, tasks, server); err != nil {
 		return nil, err
 	}
 	return &App{App: a, Server: server, Migrator: migrator}, nil

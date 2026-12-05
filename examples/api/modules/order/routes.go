@@ -3,30 +3,30 @@ package order
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 
-	"go.cluion.com/cluvarc/validation"
+	"go.cluion.com/cluvarc/auth"
 	"go.cluion.com/cluvarc/web"
 )
 
-// Routes registers the order endpoints; bootstrap decides the prefix.
+// Routes registers the order endpoints; bootstrap decides the prefix. Orders are placed for the signed-in user.
 func (m *Module) Routes(r *web.Router) {
+	r.Use(auth.Required)
 	web.Post(r, "", m.place, web.Status(http.StatusCreated))
 }
 
-type placeRequest struct {
-	UserID int64 `json:"user_id"`
-}
-
-func (in placeRequest) Validate() error {
-	return validation.Check(validation.Field("user_id", in.UserID, validation.Required))
-}
-
-func (m *Module) place(ctx context.Context, in placeRequest) (Order, error) {
-	o, err := m.Place(ctx, in.UserID)
+func (m *Module) place(ctx context.Context, _ struct{}) (Order, error) {
+	u, _ := auth.UserFrom(ctx)
+	id, err := strconv.ParseInt(u.ID, 10, 64)
+	if err != nil {
+		return Order{}, fmt.Errorf("order: user ID %q is not a number: %w", u.ID, err)
+	}
+	o, err := m.Place(ctx, id)
 	if errors.Is(err, ErrUnknownUser) {
-		// A missing user is invalid input, so it gets the same 422 shape as other field errors.
-		return Order{}, validation.Errors{{Field: "user_id", Message: "does not exist"}}
+		// The account was deleted after this request was authenticated.
+		return Order{}, auth.ErrUnauthenticated
 	}
 	return o, err
 }

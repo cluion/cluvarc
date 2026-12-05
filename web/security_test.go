@@ -1,0 +1,179 @@
+package web_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"go.cluion.com/cluvarc/web"
+)
+
+func TestSecurityHeaders(t *testing.T) {
+	r, _ := newRouter()
+	r.Get("/", text("ok"))
+	r.Get("/embeddable", func(w http.ResponseWriter, _ *http.Request) error {
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		return nil
+	})
+	h := mustHandler(t, r)
+	want := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+	}
+	for _, path := range []string{"/", "/missing"} {
+		rec := request(h, http.MethodGet, path, "")
+		for k, v := range want {
+			if got := rec.Header().Get(k); got != v {
+				t.Errorf("GET %s: %s = %q, want %q", path, k, got, v)
+			}
+		}
+	}
+	if got := request(h, http.MethodGet, "/embeddable", "").Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Errorf("a handler should be able to override a header, got %q", got)
+	}
+}
+
+func TestCrossOriginRequestsThatChangeStateAreRejected(t *testing.T) {
+	tests := []struct {
+		name    string
+		method  string
+		headers map[string]string
+		trusted string
+		want    int
+	}{
+		{"cross-site POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site"}, "", 403},
+		{"cross-site DELETE", http.MethodDelete, map[string]string{"Sec-Fetch-Site": "same-site"}, "", 403},
+		{"foreign Origin without Sec-Fetch-Site", http.MethodPost, map[string]string{"Origin": "https://evil.example"}, "", 403},
+		{"same-origin POST", http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-origin"}, "", 200},
+		{"non-browser POST", http.MethodPost, nil, "", 200},
+		{"cross-site GET", http.MethodGet, map[string]string{"Sec-Fetch-Site": "cross-site"}, "", 200},
+		{"trusted origin", http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://app.example"}, "https://app.example", 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts []web.RouterOption
+			if tt.trusted != "" {
+				opts = append(opts, web.TrustedOrigins(tt.trusted))
+			}
+			r := web.NewRouter(slog.New(slog.DiscardHandler), opts...)
+			called := false
+			r.Handle(tt.method, "/", func(http.ResponseWriter, *http.Request) error {
+				called = true
+				return nil
+			})
+			req := httptest.NewRequest(tt.method, "http://example.com/", nil)
+			for k, v := range tt.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			mustHandler(t, r).ServeHTTP(rec, req)
+			if rec.Code != tt.want || called != (tt.want == 200) {
+				t.Fatalf("status = %d, handler called = %v; want %d", rec.Code, called, tt.want)
+			}
+			if tt.want == 403 {
+				if p := decodeProblem(t, rec); p.Detail != "cross-origin request rejected" {
+					t.Fatalf("problem = %+v", p)
+				}
+			}
+		})
+	}
+}
+
+func TestBodyLimits(t *testing.T) {
+	readAll := func(w http.ResponseWriter, r *http.Request) error {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(b)
+		return err
+	}
+	type in struct {
+		Name string `json:"name"`
+	}
+	echo := func(_ context.Context, v in) (in, error) { return v, nil }
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(20))
+	r.Post("/native", readAll)
+	web.Post(r, "/typed", echo)
+	web.Post(r, "/typed-large", echo, web.MaxBodySize(100))
+	h := mustHandler(t, r)
+	small, large := `{"name":"ab"}`, `{"name":"`+strings.Repeat("a", 30)+`"}`
+	tests := []struct {
+		path, body string
+		want       int
+	}{
+		{"/native", small, 200},
+		{"/native", large, 413},
+		{"/typed", small, 200},
+		{"/typed", large, 413},
+		{"/typed-large", large, 200},
+	}
+	for _, tt := range tests {
+		rec := request(h, http.MethodPost, tt.path, tt.body)
+		if rec.Code != tt.want {
+			t.Errorf("POST %s with %d bytes = %d, want %d", tt.path, len(tt.body), rec.Code, tt.want)
+		}
+		if tt.want == 413 {
+			if p := decodeProblem(t, rec); p.Detail == "" {
+				t.Errorf("POST %s: problem should say the body is too large", tt.path)
+			}
+		}
+	}
+}
+
+func TestRouterOptionErrors(t *testing.T) {
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(0), web.TrustedOrigins("not an origin"), nil)
+	_, err := r.Handler()
+	for _, want := range []string{"BodyLimit 0", "TrustedOrigins", "nil option"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Handler error = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
+// TestServerReadTimeoutStopsSlowBodies sends headers promising a body that never arrives.
+func TestServerReadTimeoutStopsSlowBodies(t *testing.T) {
+	readErr := make(chan error, 1)
+	r, _ := newRouter()
+	r.Post("/upload", func(_ http.ResponseWriter, r *http.Request) error {
+		_, err := io.ReadAll(r.Body)
+		readErr <- err
+		return err
+	})
+	srv := web.NewServer("127.0.0.1:0", mustHandler(t, r), slog.New(slog.DiscardHandler), web.ReadTimeout(100*time.Millisecond))
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		srv.Stop(context.Background())
+	})
+
+	conn, err := net.Dial("tcp", srv.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n")
+	select {
+	case err := <-readErr:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("reading the body failed with %v, want a deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler is still waiting for the body")
+	}
+}

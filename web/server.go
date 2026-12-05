@@ -13,11 +13,24 @@ import (
 	"go.cluion.com/cluvarc"
 )
 
-// Default server timeouts; ReadHeaderTimeout guards against clients that send headers slowly.
+// Default server timeouts.
+// ReadHeaderTimeout guards against clients that send headers slowly, and ReadTimeout against slow bodies.
+// WriteTimeout bounds each response; a streaming handler extends its own deadline with http.ResponseController.
 const (
 	DefaultReadHeaderTimeout = 10 * time.Second
+	DefaultReadTimeout       = 30 * time.Second
+	DefaultWriteTimeout      = 60 * time.Second
 	DefaultIdleTimeout       = 120 * time.Second
 )
+
+// ServerOption configures a Server.
+type ServerOption func(*http.Server)
+
+// ReadTimeout sets how long reading a whole request may take, DefaultReadTimeout by default; 0 means no limit.
+func ReadTimeout(d time.Duration) ServerOption { return func(s *http.Server) { s.ReadTimeout = d } }
+
+// WriteTimeout sets how long writing a response may take, DefaultWriteTimeout by default; 0 means no limit.
+func WriteTimeout(d time.Duration) ServerOption { return func(s *http.Server) { s.WriteTimeout = d } }
 
 // Server is the HTTP server module.
 // It listens in Start, serves in Run, and on shutdown stops accepting connections and waits for in-flight requests.
@@ -31,20 +44,22 @@ type Server struct {
 }
 
 // NewServer creates the HTTP server module for addr, such as ":8080".
-func NewServer(addr string, h http.Handler, log *slog.Logger) *Server {
+func NewServer(addr string, h http.Handler, log *slog.Logger, opts ...ServerOption) *Server {
 	if h == nil || log == nil {
 		panic("web: NewServer requires a handler and a logger")
 	}
-	return &Server{
-		addr: addr,
-		log:  log,
-		srv: &http.Server{
-			Handler:           h,
-			ReadHeaderTimeout: DefaultReadHeaderTimeout,
-			IdleTimeout:       DefaultIdleTimeout,
-			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelError),
-		},
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: DefaultReadHeaderTimeout,
+		ReadTimeout:       DefaultReadTimeout,
+		WriteTimeout:      DefaultWriteTimeout,
+		IdleTimeout:       DefaultIdleTimeout,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelError),
 	}
+	for _, opt := range opts {
+		opt(srv)
+	}
+	return &Server{addr: addr, log: log, srv: srv}
 }
 
 func (s *Server) ID() cluvarc.ModuleID { return "framework.http" }

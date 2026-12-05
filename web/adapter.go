@@ -44,16 +44,29 @@ func classify(err error) (int, string, validation.Errors) {
 	if errors.As(err, &he) && he.Status >= 400 && he.Status <= 599 {
 		return he.Status, he.Detail, nil
 	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge, "request body is too large", nil
+	}
 	return http.StatusInternalServerError, "", nil
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
+// It also adds the security headers and rejects cross-origin browser requests that change state.
 type rootHandler struct {
-	mux *http.ServeMux
-	log *slog.Logger
+	mux  *http.ServeMux
+	log  *slog.Logger
+	csrf *http.CrossOriginProtection
 }
 
 func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w.Header())
+	if err := h.csrf.Check(r); err != nil {
+		if err := writeProblem(w, http.StatusForbidden, "cross-origin request rejected", nil); err != nil {
+			h.log.Debug("web: write error response", "error", err)
+		}
+		return
+	}
 	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, log: h.log}, r)
 }
 

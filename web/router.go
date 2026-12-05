@@ -28,6 +28,8 @@ type Router struct {
 
 type table struct {
 	log     *slog.Logger
+	csrf    *http.CrossOriginProtection
+	maxBody int64
 	routes  []route
 	errs    []error
 	handler http.Handler
@@ -41,11 +43,21 @@ type route struct {
 }
 
 // NewRouter creates a Router; log receives server errors and panics from handlers.
-func NewRouter(log *slog.Logger) *Router {
+// Every response gets the default security headers, cross-origin browser requests that change state are rejected,
+// and request bodies are limited; options adjust the last two. Option errors are reported by Handler.
+func NewRouter(log *slog.Logger, opts ...RouterOption) *Router {
 	if log == nil {
 		panic("web: NewRouter requires a logger")
 	}
-	return &Router{table: &table{log: log}}
+	t := &table{log: log, csrf: http.NewCrossOriginProtection(), maxBody: DefaultMaxBodySize}
+	for _, opt := range opts {
+		if opt == nil {
+			t.errs = append(t.errs, errors.New("web: NewRouter: nil option"))
+			continue
+		}
+		opt(t)
+	}
+	return &Router{table: t}
 }
 
 // Use adds middleware to this router or group; the first added runs outermost.
@@ -102,7 +114,7 @@ func (r *Router) Handle(method, path string, h Handler) {
 		if h == nil {
 			return nil, errors.New("nil handler")
 		}
-		return h, nil
+		return limitBody(h, r.table.maxBody), nil
 	})
 }
 
@@ -161,7 +173,7 @@ func (r *Router) Handler() (http.Handler, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	t.handler = rootHandler{mux: mux, log: t.log}
+	t.handler = rootHandler{mux: mux, log: t.log, csrf: t.csrf}
 	return t.handler, nil
 }
 
