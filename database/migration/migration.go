@@ -1,4 +1,4 @@
-// Package migration runs each module's SQL migrations in module registration order.
+// Package migration runs each module's SQL migrations, module by module in the order the sources are given to New.
 // Files are named like 20261205143000_create_users.up.sql and 20261205143000_create_users.down.sql.
 // Applied migrations are recorded in the cluvarc_migrations table with a SHA-256 checksum of the up file.
 // Up and Rollback refuse to run while an applied file was modified or deleted, or a new file is older than an applied one.
@@ -51,7 +51,7 @@ var fileName = regexp.MustCompile(`^(\d{14})_([a-z0-9_]{1,200})\.(up|down)\.sql$
 const timestampLayout = "20060102150405"
 
 // New reads every source up front, so a malformed file fails before anything runs.
-// Sources run in the order given, which should be the module registration order.
+// Sources run in the order given: put a source after the sources of the tables its migrations reference.
 // Files other than .sql are ignored; a .sql file with a malformed name is an error.
 func New(db *database.DB, sources ...Source) (*Migrator, error) {
 	if db == nil {

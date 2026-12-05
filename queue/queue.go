@@ -84,10 +84,10 @@ type Job[T any] struct {
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
-// NewJob declares a job whose payload T is stored as JSON.
+// MustJob declares a job whose payload T is stored as JSON.
 // The name uses lowercase letters, digits and underscores separated by dots, such as "user.send_welcome".
 // It panics on an invalid name or option, since jobs are declared once at package level.
-func NewJob[T any](name string, opts ...JobOption) Job[T] {
+func MustJob[T any](name string, opts ...JobOption) Job[T] {
 	cfg := jobConfig{maxAttempts: DefaultMaxAttempts, backoff: DefaultBackoff, timeout: DefaultTimeout}
 	for _, opt := range opts {
 		opt(&cfg)

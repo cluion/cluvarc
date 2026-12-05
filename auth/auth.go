@@ -30,6 +30,8 @@ func Migrations(d *database.Dialect) migration.Source {
 }
 
 // Errors that become 401 and 403 responses.
+// They are shared values: do not change their fields.
+// For another message, wrap one, as in &web.Error{Status: http.StatusForbidden, Detail: "only owners may do this", Err: auth.ErrForbidden}; errors.Is still matches it.
 var (
 	ErrUnauthenticated = web.NewError(http.StatusUnauthorized, "authentication required")
 	ErrForbidden       = web.NewError(http.StatusForbidden, "permission denied")

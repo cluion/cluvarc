@@ -48,6 +48,7 @@ func parseCron(expr string) (*cron, error) {
 }
 
 // parseField parses lists of *, n, a-b, */s, a-b/s and a/s, where a/s runs from a to the maximum.
+// A step may not exceed the maximum, which also keeps the loop below from overflowing.
 func parseField(field string, lo, hi int) (uint64, error) {
 	var bits uint64
 	for part := range strings.SplitSeq(field, ",") {
@@ -55,7 +56,7 @@ func parseField(field string, lo, hi int) (uint64, error) {
 		step := 1
 		if hasStep {
 			var err error
-			if step, err = number(stepText); err != nil || step < 1 {
+			if step, err = number(stepText); err != nil || step < 1 || step > hi {
 				return 0, fmt.Errorf("invalid step %q", part)
 			}
 		}
@@ -107,8 +108,7 @@ func (c *cron) dayMatches(t time.Time) bool {
 const searchYears = 5
 
 // next skips whole months, days and hours that cannot match, using local wall-clock time.
-// On daylight saving changes it follows the wall clock: a time skipped when clocks spring forward does not run that day,
-// and a time repeated when clocks fall back runs twice.
+// On daylight saving changes it follows the wall clock: a time skipped when clocks spring forward does not run that day, and a time repeated when clocks fall back runs twice.
 // ponytail: plain wall-clock rule; port Vixie cron's handling of fixed-time jobs if DST zones need run-exactly-once days.
 func (c *cron) next(after time.Time) time.Time {
 	loc := after.Location()

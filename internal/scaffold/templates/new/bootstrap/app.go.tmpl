@@ -119,7 +119,7 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	}
 	server := web.NewServer(cfg.HTTPAddr, h, log)
 
-	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
+	a := cluvarc.New(cluvarc.ShutdownTimeout(cfg.ShutdownTimeout))
 	// Modules start in this order and stop in reverse, so the database outlives the server.
 	if err := a.Register(db, home, server); err != nil {
 		return nil, err

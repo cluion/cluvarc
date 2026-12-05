@@ -16,8 +16,9 @@ var errTooManyRequests = NewError(http.StatusTooManyRequests, "too many requests
 // key tells clients apart; use ClientIP, or behind a reverse proxy a function that reads the address the proxy sets.
 // Every route the middleware is used on shares the same counts; call RateLimit again for separate ones.
 // It panics when n or period is not positive or key is nil.
-// ponytail: counts live in this process, so each instance allows n; move them to a shared store when running several.
+// Counts live in this process, so each instance of the app allows n on its own.
 func RateLimit(n int, period time.Duration, key func(*http.Request) string) Middleware {
+	// ponytail: per-process counts; move them to a shared store when running several instances.
 	if n <= 0 || period <= 0 || key == nil {
 		panic(fmt.Sprintf("web: RateLimit needs a positive limit and period and a key function, got %d per %s", n, period))
 	}

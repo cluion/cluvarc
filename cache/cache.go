@@ -53,6 +53,7 @@ func Remember[T any](ctx context.Context, s Store, key string, ttl time.Duration
 const sweepInterval = time.Minute
 
 // Memory is an in-process Store; it copies values in and out, so callers cannot change what is cached.
+// Create it with NewMemory; the zero value is not usable.
 type Memory struct {
 	mu        sync.Mutex
 	items     map[string]item
@@ -92,8 +93,8 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, bool, error) {
 }
 
 // Set stores a copy of value for ttl, or without expiry when ttl is 0.
-// ponytail: Set scans every entry at most once per sweepInterval under the lock; switch to an expiry heap if the cache gets large.
 func (m *Memory) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	// ponytail: Set scans every entry at most once per sweepInterval under the lock; switch to an expiry heap if the cache gets large.
 	if key == "" {
 		return errEmptyKey
 	}
@@ -128,11 +129,4 @@ func (m *Memory) Delete(_ context.Context, key string) error {
 	defer m.mu.Unlock()
 	delete(m.items, key)
 	return nil
-}
-
-// Len returns the number of stored entries, including expired ones not yet removed.
-func (m *Memory) Len() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.items)
 }

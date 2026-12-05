@@ -15,7 +15,7 @@ type Welcome struct {
 }
 
 // SendWelcome is dispatched with each new user; its name is stored with queued jobs, so it must not change.
-var SendWelcome = queue.NewJob[Welcome]("user.send_welcome")
+var SendWelcome = queue.MustJob[Welcome]("user.send_welcome")
 
 // SendWelcome writes the welcome message to the outbox; a retry overwrites the same file, so running twice is harmless.
 func (m *Module) SendWelcome(ctx context.Context, w Welcome) error {

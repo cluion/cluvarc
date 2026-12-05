@@ -138,18 +138,27 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	}
 	server := web.NewServer(cfg.HTTPAddr, h, log)
 
-	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
+	opts := []cluvarc.Option{cluvarc.ShutdownTimeout(cfg.ShutdownTimeout)}
+	a := cluvarc.New(opts...)
 	// The database starts first and stops last, after the server, the scheduler and the worker have returned.
 	if err := a.Register(db, home, users, accounts, orders, worker, tasks, server); err != nil {
+		return nil, err
+	}
+	// The worker and the scheduler can also run alone, each in a process of its own.
+	workerApp, scheduleApp := cluvarc.New(opts...), cluvarc.New(opts...)
+	if err := workerApp.Register(db, worker); err != nil {
+		return nil, err
+	}
+	if err := scheduleApp.Register(db, tasks); err != nil {
 		return nil, err
 	}
 	commands := []cli.Command{
 		cli.Serve(a),
 		cli.Migrate(migrator),
 		cli.Routes(router),
-		cli.Modules("queue work", "run queued jobs only", db, worker),
+		cli.App("queue work", "run queued jobs only", workerApp),
 		cli.Queue(db),
-		cli.Modules("schedule run", "run scheduled tasks only", db, tasks),
+		cli.App("schedule run", "run scheduled tasks only", scheduleApp),
 	}
 	return &App{App: a, Server: server, Migrator: migrator, Commands: commands}, nil
 }

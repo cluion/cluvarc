@@ -151,11 +151,18 @@ func TestSnapshotSkipsTestsAndToolDirectories(t *testing.T) {
 	for _, name := range []string{"main.go", "main_test.go", ".env", "modules/app/migrations/1_a.up.sql", ".git/HEAD", "node_modules/x/index.js", "web/node_modules/y/index.js", "storage/app.db", "modules/storage/module.go", "web/src/App.vue", "volume/data"} {
 		write(t, dir, name, "x")
 	}
+	want := []string{".env", "main.go", "modules/app/migrations/1_a.up.sql", "modules/storage/module.go", "web/src/App.vue"}
 	// An unreadable directory, such as a database volume owned by another user, is skipped.
-	if err := os.Chmod(filepath.Join(dir, "volume"), 0); err != nil {
+	volume := filepath.Join(dir, "volume")
+	if err := os.Chmod(volume, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(filepath.Join(dir, "volume"), 0o755) })
+	t.Cleanup(func() { os.Chmod(volume, 0o755) })
+	// Root, as in a CI container, and Windows read it anyway, so there it is listed like any other directory.
+	if _, err := os.ReadDir(volume); err == nil {
+		want = append(want, "volume/data")
+		slices.Sort(want)
+	}
 	files, err := snapshot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +172,7 @@ func TestSnapshotSkipsTestsAndToolDirectories(t *testing.T) {
 		got = append(got, name)
 	}
 	slices.Sort(got)
-	if want := []string{".env", "main.go", "modules/app/migrations/1_a.up.sql", "modules/storage/module.go", "web/src/App.vue"}; !slices.Equal(got, want) {
+	if !slices.Equal(got, want) {
 		t.Errorf("snapshot = %v, want %v", got, want)
 	}
 }

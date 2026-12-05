@@ -71,8 +71,9 @@ func TestMapping(t *testing.T) {
 	}
 }
 
-func TestNewTableErrors(t *testing.T) {
+func TestTableErrors(t *testing.T) {
 	type unexported struct {
+		//lint:ignore U1000 the test needs an unexported field.
 		id int64 `db:"id"`
 	}
 	type badName struct {
@@ -97,16 +98,16 @@ func TestNewTableErrors(t *testing.T) {
 		new  func() error
 		want string
 	}{
-		{"non-struct", func() error { _, err := NewTable[int]("t"); return err }, "must be a struct"},
-		{"no db tags", func() error { _, err := NewTable[untagged]("t"); return err }, "no fields with db tags"},
-		{"unexported field", func() error { _, err := NewTable[unexported]("t"); return err }, "must be exported"},
-		{"bad column name", func() error { _, err := NewTable[badName]("t"); return err }, "invalid column name"},
-		{"unknown option", func() error { _, err := NewTable[badOption]("t"); return err }, "unknown db tag option"},
-		{"duplicate column", func() error { _, err := NewTable[duplicate]("t"); return err }, `"created_at" is mapped twice`},
-		{"two primary keys", func() error { _, err := NewTable[twoKeys]("t"); return err }, "only one field"},
-		{"injected table name", func() error { _, err := NewTable[user]("users; DROP TABLE users"); return err }, "invalid table name"},
-		{"three-part table name", func() error { _, err := NewTable[user]("a.b.c"); return err }, "invalid table name"},
-		{"empty table name", func() error { _, err := NewTable[user](""); return err }, "invalid table name"},
+		{"non-struct", func() error { _, err := newTable[int]("t"); return err }, "must be a struct"},
+		{"no db tags", func() error { _, err := newTable[untagged]("t"); return err }, "no fields with db tags"},
+		{"unexported field", func() error { _, err := newTable[unexported]("t"); return err }, "must be exported"},
+		{"bad column name", func() error { _, err := newTable[badName]("t"); return err }, "invalid column name"},
+		{"unknown option", func() error { _, err := newTable[badOption]("t"); return err }, "unknown db tag option"},
+		{"duplicate column", func() error { _, err := newTable[duplicate]("t"); return err }, `"created_at" is mapped twice`},
+		{"two primary keys", func() error { _, err := newTable[twoKeys]("t"); return err }, "only one field"},
+		{"injected table name", func() error { _, err := newTable[user]("users; DROP TABLE users"); return err }, "invalid table name"},
+		{"three-part table name", func() error { _, err := newTable[user]("a.b.c"); return err }, "invalid table name"},
+		{"empty table name", func() error { _, err := newTable[user](""); return err }, "invalid table name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -329,11 +330,21 @@ func TestUpdateNeedsKeyAndColumns(t *testing.T) {
 	}
 }
 
-func TestNewPanicsOnNil(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("New should panic without a *sql.DB")
-		}
-	}()
-	New(nil, Postgres)
+func TestNewPanicsOnBadArguments(t *testing.T) {
+	copied := *MySQL
+	for name, call := range map[string]func(){
+		"nil db":            func() { New(nil, Postgres) },
+		"nil dialect":       func() { New(&sql.DB{}, nil) },
+		"hand-made dialect": func() { New(&sql.DB{}, &Dialect{}) },
+		"copied dialect":    func() { New(&sql.DB{}, &copied) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: New should panic", name)
+				}
+			}()
+			call()
+		}()
+	}
 }

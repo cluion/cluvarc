@@ -2,6 +2,7 @@
 package password
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -26,21 +27,30 @@ const (
 var ErrInvalidHash = errors.New("password: invalid hash")
 
 // Hash returns pw hashed with a random salt, as a PHC string such as "$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>".
-func Hash(pw string) string {
+// Hashing waits while GOMAXPROCS other hashes run; it returns the context's error if ctx ends first.
+func Hash(ctx context.Context, pw string) (string, error) {
 	salt := make([]byte, saltLen)
 	rand.Read(salt)
 	p := params{memory: memoryKiB, passes: passes, threads: threads}
-	return format(p, salt, p.key(pw, salt, keyLen))
+	key, err := p.key(ctx, pw, salt, keyLen)
+	if err != nil {
+		return "", err
+	}
+	return format(p, salt, key), nil
 }
 
 // Verify reports whether pw matches hash, comparing in constant time.
-// It returns ErrInvalidHash when hash cannot be parsed.
-func Verify(hash, pw string) (bool, error) {
+// It returns ErrInvalidHash when hash cannot be parsed, and waits for a free slot as Hash does.
+func Verify(ctx context.Context, hash, pw string) (bool, error) {
 	p, salt, key, err := parse(hash)
 	if err != nil {
 		return false, err
 	}
-	return subtle.ConstantTimeCompare(p.key(pw, salt, uint32(len(key))), key) == 1, nil
+	got, err := p.key(ctx, pw, salt, uint32(len(key)))
+	if err != nil {
+		return false, err
+	}
+	return subtle.ConstantTimeCompare(got, key) == 1, nil
 }
 
 // NeedsRehash reports whether hash was made with other parameters than Hash uses now, or cannot be parsed.
@@ -58,10 +68,14 @@ type params struct {
 // slots lets at most GOMAXPROCS hashes run at once, so a flood of sign-ins queues instead of exhausting memory.
 var slots = make(chan struct{}, runtime.GOMAXPROCS(0))
 
-func (p params) key(pw string, salt []byte, n uint32) []byte {
-	slots <- struct{}{}
+func (p params) key(ctx context.Context, pw string, salt []byte, n uint32) ([]byte, error) {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	defer func() { <-slots }()
-	return argon2.IDKey([]byte(pw), salt, p.passes, p.memory, p.threads, n)
+	return argon2.IDKey([]byte(pw), salt, p.passes, p.memory, p.threads, n), nil
 }
 
 var b64 = base64.RawStdEncoding

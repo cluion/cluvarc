@@ -9,22 +9,24 @@ import (
 	"strings"
 )
 
-// Format is the output format of New.
-type Format int
+// Option configures New.
+type Option func(*options)
 
-// Output formats.
-const (
-	Text Format = iota
-	JSON
-)
+type options struct {
+	json   bool
+	level  slog.Leveler
+	redact []string
+}
 
-// Options configures New.
-type Options struct {
-	Format Format
-	// Level is the minimum level; nil means slog.LevelInfo.
-	Level slog.Leveler
-	// Redact adds key fragments to the default sensitive keys.
-	Redact []string
+// JSON writes records as JSON instead of text.
+func JSON() Option { return func(o *options) { o.json = true } }
+
+// Level sets the minimum level, slog.LevelInfo by default.
+func Level(l slog.Leveler) Option { return func(o *options) { o.level = l } }
+
+// Redact adds key fragments to the default sensitive keys.
+func Redact(fragments ...string) Option {
+	return func(o *options) { o.redact = append(o.redact, fragments...) }
 }
 
 // defaultRedact lists the key fragments whose values are always redacted; matching ignores case.
@@ -32,21 +34,25 @@ var defaultRedact = []string{"password", "passwd", "secret", "token", "authoriza
 
 const redacted = "[REDACTED]"
 
-// New returns a logger that writes to w, adds the fields from With and redacts sensitive values.
-func New(w io.Writer, opts Options) *slog.Logger {
-	ho := &slog.HandlerOptions{Level: opts.Level}
+// New returns a logger that writes text to w, adds the fields from With and redacts sensitive values.
+func New(w io.Writer, opts ...Option) *slog.Logger {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	ho := &slog.HandlerOptions{Level: o.level}
 	var h slog.Handler
-	if opts.Format == JSON {
+	if o.json {
 		h = slog.NewJSONHandler(w, ho)
 	} else {
 		h = slog.NewTextHandler(w, ho)
 	}
-	return slog.New(NewHandler(h, opts.Redact...))
+	return slog.New(NewHandler(h, o.redact...))
 }
 
 // NewHandler wraps next so that it adds the fields from With and redacts values whose key contains a sensitive fragment.
-// The default fragments are password, passwd, secret, token, authorization, cookie, api_key, apikey, private_key, credential and dsn;
-// redact adds more. Matching ignores case.
+// The default fragments are password, passwd, secret, token, authorization, cookie, api_key, apikey, private_key, credential and dsn, and redact adds more.
+// Matching ignores case.
 func NewHandler(next slog.Handler, redact ...string) slog.Handler {
 	keys := slices.Clone(defaultRedact)
 	for _, k := range redact {

@@ -46,7 +46,7 @@ func TestCronNext(t *testing.T) {
 func TestCronRejectsInvalid(t *testing.T) {
 	for _, expr := range []string{
 		"* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8",
-		"*/0 * * * *", "a * * * *", "5-1 * * * *", "1,,2 * * * *", "-1 * * * *", "+5 * * * *", "1-2-3 * * * *", "*/ * * * *",
+		"*/0 * * * *", "*/60 * * * *", "1/9223372036854775807 * * * *", "a * * * *", "5-1 * * * *", "1,,2 * * * *", "-1 * * * *", "+5 * * * *", "1-2-3 * * * *", "*/ * * * *",
 	} {
 		if _, err := parseCron(expr); err == nil {
 			t.Errorf("parseCron(%q) should fail", expr)
@@ -104,4 +104,24 @@ func TestCronDaylightSaving(t *testing.T) {
 			t.Errorf("%s: next = %s, want %s", tt.name, got, tt.want)
 		}
 	}
+}
+
+func FuzzCron(f *testing.F) {
+	for _, s := range []string{"* * * * *", "*/15 9-17 * * 1-5", "0 0 30 2 *", "5,10 1/2 1-31/7 */3 0,7", "1/60 * * * *", "1/9223372036854775807 * * * *"} {
+		f.Add(s)
+	}
+	after := time.Date(2026, 12, 4, 10, 7, 30, 0, time.UTC)
+	f.Fuzz(func(t *testing.T, expr string) {
+		c, err := parseCron(expr)
+		if err != nil {
+			return
+		}
+		next := c.next(after)
+		if next.IsZero() {
+			return
+		}
+		if !next.After(after) || next.Second() != 0 || !has(c.month, int(next.Month())) || !c.dayMatches(next) || !has(c.hour, next.Hour()) || !has(c.minute, next.Minute()) {
+			t.Fatalf("%q: next = %v does not match", expr, next)
+		}
+	})
 }

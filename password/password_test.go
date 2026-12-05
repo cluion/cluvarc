@@ -1,21 +1,31 @@
 package password
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 )
 
+func mustHash(t testing.TB, pw string) string {
+	t.Helper()
+	h, err := Hash(context.Background(), pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 func TestHashAndVerify(t *testing.T) {
-	h := Hash("correct horse battery staple")
+	h := mustHash(t, "correct horse battery staple")
 	if !strings.HasPrefix(h, "$argon2id$v=19$m=19456,t=2,p=1$") {
 		t.Fatalf("hash = %s", h)
 	}
-	if h == Hash("correct horse battery staple") {
+	if h == mustHash(t, "correct horse battery staple") {
 		t.Fatal("two hashes of the same password must differ by salt")
 	}
 	for pw, want := range map[string]bool{"correct horse battery staple": true, "correct horse battery stapl": false, "": false} {
-		if ok, err := Verify(h, pw); err != nil || ok != want {
+		if ok, err := Verify(context.Background(), h, pw); err != nil || ok != want {
 			t.Errorf("Verify(%q) = %v, %v; want %v", pw, ok, err, want)
 		}
 	}
@@ -25,7 +35,7 @@ func TestHashAndVerify(t *testing.T) {
 }
 
 func TestVerifyRejectsInvalidHashes(t *testing.T) {
-	valid := Hash("pw")
+	valid := mustHash(t, "pw")
 	parts := strings.Split(valid, "$")
 	with := func(i int, v string) string {
 		p := append([]string(nil), parts...)
@@ -52,7 +62,7 @@ func TestVerifyRejectsInvalidHashes(t *testing.T) {
 		with(5, ""),
 		valid + "$extra",
 	} {
-		if ok, err := Verify(h, "pw"); ok || !errors.Is(err, ErrInvalidHash) {
+		if ok, err := Verify(context.Background(), h, "pw"); ok || !errors.Is(err, ErrInvalidHash) {
 			t.Errorf("Verify(%q) = %v, %v; want ErrInvalidHash", h, ok, err)
 		}
 		if !NeedsRehash(h) {
@@ -64,8 +74,12 @@ func TestVerifyRejectsInvalidHashes(t *testing.T) {
 func TestNeedsRehashWhenParametersChange(t *testing.T) {
 	salt := make([]byte, saltLen)
 	old := params{memory: 4096, passes: 3, threads: 1}
-	h := format(old, salt, old.key("pw", salt, keyLen))
-	if ok, err := Verify(h, "pw"); !ok || err != nil {
+	key, err := old.key(context.Background(), "pw", salt, keyLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := format(old, salt, key)
+	if ok, err := Verify(context.Background(), h, "pw"); !ok || err != nil {
 		t.Fatalf("hashes with older parameters must still verify: %v, %v", ok, err)
 	}
 	if !NeedsRehash(h) {
@@ -73,11 +87,32 @@ func TestNeedsRehashWhenParametersChange(t *testing.T) {
 	}
 }
 
+func TestWaitingEndsWithTheContext(t *testing.T) {
+	// Take every slot, so the calls below have to wait.
+	for range cap(slots) {
+		slots <- struct{}{}
+	}
+	defer func() {
+		for range cap(slots) {
+			<-slots
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Hash(ctx, "pw"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Hash error = %v, want context.Canceled", err)
+	}
+	h := "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
+	if ok, err := Verify(ctx, h, "pw"); ok || !errors.Is(err, context.Canceled) {
+		t.Errorf("Verify = %v, %v; want context.Canceled", ok, err)
+	}
+}
+
 func FuzzVerify(f *testing.F) {
-	f.Add(Hash("pw"), "pw")
+	f.Add(mustHash(f, "pw"), "pw")
 	f.Add("$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA", "x")
 	f.Fuzz(func(t *testing.T, hash, pw string) {
-		ok, err := Verify(hash, pw)
+		ok, err := Verify(context.Background(), hash, pw)
 		if err != nil && ok {
 			t.Fatal("Verify reported a match together with an error")
 		}

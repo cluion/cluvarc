@@ -15,7 +15,7 @@ import (
 
 var _ storage.Disk = (*storage.Local)(nil)
 
-func newDisk(t *testing.T) (*storage.Local, string) {
+func newDisk(t testing.TB) (*storage.Local, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "app")
 	disk, err := storage.NewLocal(dir)
@@ -84,6 +84,22 @@ func TestPutOpenDelete(t *testing.T) {
 	}
 }
 
+func TestOtherUsersCannotReadFiles(t *testing.T) {
+	disk, dir := newDisk(t)
+	if err := disk.Put(context.Background(), "a/b.txt", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "a", "a/b.txt"} {
+		info, err := os.Stat(filepath.Join(dir, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm&0o007 != 0 {
+			t.Errorf("%q has mode %v; want no access for other users", p, perm)
+		}
+	}
+}
+
 func TestRejectsUnsafePaths(t *testing.T) {
 	ctx := context.Background()
 	disk, dir := newDisk(t)
@@ -139,4 +155,29 @@ func TestCanceledContext(t *testing.T) {
 	if err := disk.Put(ctx, "a.txt", strings.NewReader("x")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Put = %v, want context.Canceled", err)
 	}
+}
+
+// FuzzPutStaysInside checks that a stored file is always inside the disk's directory and never hidden.
+func FuzzPutStaysInside(f *testing.F) {
+	for _, p := range []string{"a.txt", "a/b/c.txt", "../x", "a/../../x", "/etc/x", `a\..\x`, ".env", "a/.tmp-1", "a//b", "a/./b", "\x00"} {
+		f.Add(p)
+	}
+	disk, dir := newDisk(f)
+	f.Fuzz(func(t *testing.T, p string) {
+		if err := disk.Put(context.Background(), p, strings.NewReader("x")); err != nil {
+			return
+		}
+		rel, err := filepath.Rel(dir, filepath.Join(dir, filepath.FromSlash(p)))
+		if err != nil || !filepath.IsLocal(rel) {
+			t.Fatalf("Put(%q) wrote outside the disk", p)
+		}
+		for part := range strings.SplitSeq(p, "/") {
+			if strings.HasPrefix(part, ".") {
+				t.Fatalf("Put(%q) wrote a hidden path", p)
+			}
+		}
+		if got := read(t, disk, p); got != "x" {
+			t.Fatalf("Open(%q) = %q, want x", p, got)
+		}
+	})
 }

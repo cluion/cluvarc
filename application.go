@@ -24,6 +24,7 @@ var (
 )
 
 // App is an application instance with its own module registry and lifecycle state; it shares no global state.
+// Create it with New; the zero value is not usable.
 type App struct {
 	mu              sync.Mutex
 	modules         []Module
@@ -35,8 +36,8 @@ type App struct {
 // Option configures an App.
 type Option func(*App)
 
-// WithShutdownTimeout sets the total time allowed for shutdown, covering both waiting for runners and every module's Stop.
-func WithShutdownTimeout(d time.Duration) Option {
+// ShutdownTimeout sets the total time allowed for shutdown, covering both waiting for runners and every module's Stop.
+func ShutdownTimeout(d time.Duration) Option {
 	return func(a *App) { a.shutdownTimeout = d }
 }
 

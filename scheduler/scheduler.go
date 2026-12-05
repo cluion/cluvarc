@@ -38,7 +38,8 @@ type Option func(*Scheduler)
 // In sets the time zone for cron and daily schedules, UTC by default.
 func In(loc *time.Location) Option { return func(s *Scheduler) { s.loc = loc } }
 
-// New creates a scheduler; log receives task failures and skipped runs. Setup errors are reported by Start.
+// New creates a scheduler; log receives task failures and skipped runs.
+// Setup errors are reported by Start.
 func New(log *slog.Logger, opts ...Option) *Scheduler {
 	if log == nil {
 		panic("scheduler: New requires a logger")
@@ -98,6 +99,7 @@ func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.
 	s.tasks = append(s.tasks, &task{name: name, sched: sched, fn: fn})
 }
 
+// ID returns "framework.scheduler", so an App can register only one Scheduler.
 func (s *Scheduler) ID() cluvarc.ModuleID { return "framework.scheduler" }
 
 // Start reports every setup error before any task runs.

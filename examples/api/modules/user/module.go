@@ -4,14 +4,12 @@ package user
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"embed"
 	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/auth"
@@ -67,8 +65,12 @@ func (m *Module) Migrations() migration.Source {
 // The email is stored in lower case, so it is unique regardless of case.
 func (m *Module) Create(ctx context.Context, name, email, pw string) (User, error) {
 	// Hash before the transaction, so the deliberately slow hash does not hold a connection.
-	u := User{Name: name, Email: strings.ToLower(email), PasswordHash: password.Hash(pw)}
-	err := m.db.Transaction(ctx, func(tx *database.Tx) error {
+	hash, err := password.Hash(ctx, pw)
+	if err != nil {
+		return User{}, err
+	}
+	u := User{Name: name, Email: strings.ToLower(email), PasswordHash: hash}
+	err = m.db.Transaction(ctx, func(tx *database.Tx) error {
 		if err := m.checkEmail(ctx, tx, u.Email, 0); err != nil {
 			return err
 		}
@@ -138,7 +140,8 @@ func (m *Module) checkEmail(ctx context.Context, q database.Executor, email stri
 }
 
 // dummyHash is checked when no password is stored, so a login takes as long whether or not the email exists.
-var dummyHash = sync.OnceValue(func() string { return password.Hash(rand.Text()) })
+// It is the hash of a random password that was thrown away.
+const dummyHash = "$argon2id$v=19$m=19456,t=2,p=1$uqOGtR6ooX+rA+Dgv2e6jw$pJRqKOEcen1Q8jqVyIuOzSArKt6ekrNrkJgSNPh/sM4"
 
 // Authenticate returns the ID of the user with this email and password; ok is false when they do not match.
 func (m *Module) Authenticate(ctx context.Context, email, pw string) (id int64, ok bool, err error) {
@@ -146,7 +149,7 @@ func (m *Module) Authenticate(ctx context.Context, email, pw string) (id int64, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}
-	ok, err = password.Verify(cmp.Or(u.PasswordHash, dummyHash()), pw)
+	ok, err = password.Verify(ctx, cmp.Or(u.PasswordHash, dummyHash), pw)
 	if err != nil || !ok || u.PasswordHash == "" {
 		return 0, false, err
 	}

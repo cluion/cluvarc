@@ -27,9 +27,10 @@ func TestSecretIsNeverPrinted(t *testing.T) {
 		t.Fatal(err)
 	}
 	outputs := map[string]string{
-		"%v":   fmt.Sprintf("%v", cfg),
-		"%+v":  fmt.Sprintf("%+v", cfg),
-		"%#v":  fmt.Sprintf("%#v", cfg),
+		"%v":  fmt.Sprintf("%v", cfg),
+		"%+v": fmt.Sprintf("%+v", cfg),
+		"%#v": fmt.Sprintf("%#v", cfg),
+		//lint:ignore S1025 the test checks the %s verb itself.
 		"%s":   fmt.Sprintf("%s", cfg.Password),
 		"%q":   fmt.Sprintf("%q", cfg.Password),
 		"slog": logs.String(),

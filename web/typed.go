@@ -8,8 +8,8 @@ import (
 	"reflect"
 )
 
-// DefaultMaxBodySize is the default request body limit for every route, 1 MiB.
-const DefaultMaxBodySize = 1 << 20
+// DefaultBodyLimit is the default request body limit for every route, 1 MiB.
+const DefaultBodyLimit = 1 << 20
 
 // TypedOption configures a typed handler.
 type TypedOption func(*typedConfig)
@@ -25,8 +25,8 @@ func Status(code int) TypedOption {
 	return func(c *typedConfig) { c.status = code }
 }
 
-// MaxBodySize sets this route's request body limit in bytes, overriding the router's BodyLimit; larger bodies get 413.
-func MaxBodySize(n int64) TypedOption {
+// RouteBodyLimit sets this route's request body limit in bytes, overriding the router's BodyLimit; larger bodies get 413.
+func RouteBodyLimit(n int64) TypedOption {
 	return func(c *typedConfig) { c.maxBody = n }
 }
 
@@ -40,27 +40,27 @@ type validator interface {
 }
 
 // Get registers a typed handler for GET, which also answers HEAD.
-// In is bound from path, query and header tags; GET handlers cannot read a body.
+// In is bound from path, query and header tags only, as GET handlers read no body; the package documentation has the details.
 func Get[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
 	typed(r, http.MethodGet, path, fn, opts)
 }
 
-// Post registers a typed handler for POST.
+// Post registers a typed handler for POST; the package documentation describes how In is bound and Out is written.
 func Post[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
 	typed(r, http.MethodPost, path, fn, opts)
 }
 
-// Put registers a typed handler for PUT.
+// Put registers a typed handler for PUT; the package documentation describes how In is bound and Out is written.
 func Put[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
 	typed(r, http.MethodPut, path, fn, opts)
 }
 
-// Patch registers a typed handler for PATCH.
+// Patch registers a typed handler for PATCH; the package documentation describes how In is bound and Out is written.
 func Patch[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
 	typed(r, http.MethodPatch, path, fn, opts)
 }
 
-// Delete registers a typed handler for DELETE.
+// Delete registers a typed handler for DELETE; the package documentation describes how In is bound and Out is written.
 func Delete[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
 	typed(r, http.MethodDelete, path, fn, opts)
 }
@@ -89,7 +89,7 @@ func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Ou
 		return nil, fmt.Errorf("status %d is not a 2xx success status", cfg.status)
 	}
 	if cfg.maxBody <= 0 {
-		return nil, fmt.Errorf("max body size %d must be positive", cfg.maxBody)
+		return nil, fmt.Errorf("RouteBodyLimit %d must be positive", cfg.maxBody)
 	}
 	noBody := cfg.status == http.StatusNoContent
 	if noBody && reflect.TypeFor[Out]() != reflect.TypeFor[struct{}]() {

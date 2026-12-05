@@ -24,13 +24,25 @@ const (
 )
 
 // ServerOption configures a Server.
-type ServerOption func(*http.Server)
+type ServerOption func(*serverConfig)
+
+type serverConfig struct {
+	readHeader, read, write, idle time.Duration
+}
+
+// ReadHeaderTimeout sets how long reading the request headers may take, DefaultReadHeaderTimeout by default; 0 means no limit.
+func ReadHeaderTimeout(d time.Duration) ServerOption {
+	return func(c *serverConfig) { c.readHeader = d }
+}
 
 // ReadTimeout sets how long reading a whole request may take, DefaultReadTimeout by default; 0 means no limit.
-func ReadTimeout(d time.Duration) ServerOption { return func(s *http.Server) { s.ReadTimeout = d } }
+func ReadTimeout(d time.Duration) ServerOption { return func(c *serverConfig) { c.read = d } }
 
 // WriteTimeout sets how long writing a response may take, DefaultWriteTimeout by default; 0 means no limit.
-func WriteTimeout(d time.Duration) ServerOption { return func(s *http.Server) { s.WriteTimeout = d } }
+func WriteTimeout(d time.Duration) ServerOption { return func(c *serverConfig) { c.write = d } }
+
+// IdleTimeout sets how long a keep-alive connection may wait for the next request, DefaultIdleTimeout by default; 0 means no limit.
+func IdleTimeout(d time.Duration) ServerOption { return func(c *serverConfig) { c.idle = d } }
 
 // Server is the HTTP server module.
 // It listens in Start, serves in Run, and on shutdown stops accepting connections and waits for in-flight requests.
@@ -48,20 +60,22 @@ func NewServer(addr string, h http.Handler, log *slog.Logger, opts ...ServerOpti
 	if h == nil || log == nil {
 		panic("web: NewServer requires a handler and a logger")
 	}
+	cfg := serverConfig{readHeader: DefaultReadHeaderTimeout, read: DefaultReadTimeout, write: DefaultWriteTimeout, idle: DefaultIdleTimeout}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	srv := &http.Server{
 		Handler:           h,
-		ReadHeaderTimeout: DefaultReadHeaderTimeout,
-		ReadTimeout:       DefaultReadTimeout,
-		WriteTimeout:      DefaultWriteTimeout,
-		IdleTimeout:       DefaultIdleTimeout,
+		ReadHeaderTimeout: cfg.readHeader,
+		ReadTimeout:       cfg.read,
+		WriteTimeout:      cfg.write,
+		IdleTimeout:       cfg.idle,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelError),
-	}
-	for _, opt := range opts {
-		opt(srv)
 	}
 	return &Server{addr: addr, log: log, srv: srv}
 }
 
+// ID returns "framework.http", so an App can register only one Server.
 func (s *Server) ID() cluvarc.ModuleID { return "framework.http" }
 
 // Start opens the listener, so an unusable address fails startup before any runner starts.

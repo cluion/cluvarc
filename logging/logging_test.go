@@ -20,7 +20,7 @@ func (c credentials) LogValue() slog.Value {
 
 func TestRedactsAndAddsContextFields(t *testing.T) {
 	var buf bytes.Buffer
-	log := logging.New(&buf, logging.Options{Format: logging.JSON, Redact: []string{"card_number"}}).
+	log := logging.New(&buf, logging.JSON(), logging.Redact("card_number")).
 		With("API_KEY", "s3cr3t", "service", "api")
 	ctx := logging.With(context.Background(), slog.String("request_id", "r-1"), slog.String("session_token", "s3cr3t"))
 	log.InfoContext(ctx, "login",
@@ -66,7 +66,7 @@ func mustJSON(t *testing.T, v any) string {
 
 func TestWithKeepsEarlierFields(t *testing.T) {
 	var buf bytes.Buffer
-	log := logging.New(&buf, logging.Options{})
+	log := logging.New(&buf)
 	base := logging.With(context.Background(), slog.String("request_id", "r-1"))
 	a := logging.With(base, slog.String("step", "a"))
 	_ = logging.With(base, slog.String("step", "b"))
@@ -78,7 +78,7 @@ func TestWithKeepsEarlierFields(t *testing.T) {
 
 func TestLevel(t *testing.T) {
 	var buf bytes.Buffer
-	log := logging.New(&buf, logging.Options{Level: slog.LevelWarn})
+	log := logging.New(&buf, logging.Level(slog.LevelWarn))
 	log.Info("hidden")
 	log.Warn("shown")
 	if got := buf.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "shown") {

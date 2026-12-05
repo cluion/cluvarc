@@ -106,17 +106,22 @@ A new project offers `serve`, `migrate` and `route list`. The queue and schedule
 The commands are values of the `cli` package, listed in `bootstrap/app.go`:
 
 ```go
+opts := []cluvarc.Option{cluvarc.ShutdownTimeout(cfg.ShutdownTimeout)}
+// a registers every module, workerApp only db and worker, scheduleApp only db and tasks.
+a, workerApp, scheduleApp := cluvarc.New(opts...), cluvarc.New(opts...), cluvarc.New(opts...)
+// ...
 commands := []cli.Command{
 	cli.Serve(a),
 	cli.Migrate(migrator),
 	cli.Routes(router),
-	cli.Modules("queue work", "run queued jobs only", db, worker),
+	cli.App("queue work", "run queued jobs only", workerApp),
 	cli.Queue(db),
-	cli.Modules("schedule run", "run scheduled tasks only", db, tasks),
+	cli.App("schedule run", "run scheduled tasks only", scheduleApp),
 }
 ```
 
-`cli.Modules` runs some modules as an application of their own, so one binary can serve HTTP, run the worker or run the scheduler on different machines.
+`cli.App` runs an App that registers only some modules, so one binary can serve HTTP, run the worker or run the scheduler on different machines.
+Build those Apps with the same options as the main one, so settings such as the shutdown timeout apply to every process.
 A command of your own is a `cli.Command` with a name, its usage and a `Run` function; returning an error that wraps `cli.ErrUsage` exits with 2.
 
 ## Common errors

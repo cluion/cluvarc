@@ -1,12 +1,14 @@
 package web
 
 import (
-	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"runtime/debug"
 
@@ -54,8 +56,7 @@ func classify(err error) (int, string, validation.Errors) {
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
-// It also adds the security headers, rejects cross-origin browser requests that change state,
-// and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
+// It also adds the security headers, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
 type rootHandler struct {
 	mux  *http.ServeMux
 	log  *slog.Logger
@@ -65,7 +66,7 @@ type rootHandler struct {
 func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w.Header())
 	// ponytail: an X-Request-Id from a proxy is not trusted; add an option to keep it when a deployment needs end-to-end IDs.
-	id := rand.Text()
+	id := newRequestID()
 	w.Header().Set("X-Request-Id", id)
 	r = r.WithContext(logging.With(r.Context(), slog.String("request_id", id)))
 	if err := h.csrf.Check(r); err != nil {
@@ -75,6 +76,17 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, log: h.log}, r)
+}
+
+// newRequestID returns 32 hex digits from the runtime's ChaCha8 generator, which needs no system call per request.
+// A request ID only ties log records together and is not a secret, so it does not need crypto/rand.
+func newRequestID() string {
+	var b [16]byte
+	binary.LittleEndian.PutUint64(b[:8], rand.Uint64())
+	binary.LittleEndian.PutUint64(b[8:], rand.Uint64())
+	var dst [32]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
 }
 
 // responseWriter records whether the response has started, so an error is never written after content.

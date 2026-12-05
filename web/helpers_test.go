@@ -38,7 +38,7 @@ func newRouter() (*web.Router, *logBuffer) {
 	return web.NewRouter(slog.New(slog.NewTextHandler(logs, nil))), logs
 }
 
-func mustHandler(t *testing.T, r *web.Router) http.Handler {
+func mustHandler(t testing.TB, r *web.Router) http.Handler {
 	t.Helper()
 	h, err := r.Handler()
 	if err != nil {

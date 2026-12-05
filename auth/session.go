@@ -133,7 +133,8 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 }
 
 // Login signs userID in with a new session and ends the request's current one, so a session ID planted before sign-in is useless.
-// The cookie is sent when the response starts; if the handler returns an error, the client keeps its old cookie.
+// The cookie is sent when the response starts.
+// If the handler returns an error, no cookie is sent and the previous session has already ended, so the user is signed out.
 func (s *Sessions) Login(ctx context.Context, userID string) error {
 	st, err := s.state(ctx)
 	if err != nil {

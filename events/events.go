@@ -13,6 +13,7 @@ import (
 )
 
 // Bus holds the listeners for each event type; it is safe for concurrent use.
+// Create it with NewBus; the zero value is not usable.
 type Bus struct {
 	mu        sync.RWMutex
 	listeners map[reflect.Type][]listener

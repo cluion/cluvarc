@@ -142,7 +142,7 @@ func BenchmarkCreateNetHTTP(b *testing.B) {
 			return
 		}
 		var in createUser
-		body := http.MaxBytesReader(w, r.Body, web.DefaultMaxBodySize)
+		body := http.MaxBytesReader(w, r.Body, web.DefaultBodyLimit)
 		if err := json.UnmarshalRead(body, &in, json.RejectUnknownMembers(true)); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return

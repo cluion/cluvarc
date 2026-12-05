@@ -23,7 +23,15 @@ func TestSecurityHeaders(t *testing.T) {
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		return nil
 	})
+	// The default values are shared between responses, so adding to one must not change the others.
+	r.Get("/added", func(w http.ResponseWriter, _ *http.Request) error {
+		w.Header().Add("Referrer-Policy", "no-referrer")
+		return nil
+	})
 	h := mustHandler(t, r)
+	if got := request(h, http.MethodGet, "/added", "").Header().Values("Referrer-Policy"); len(got) != 2 {
+		t.Errorf("Referrer-Policy after Add = %q, want two values", got)
+	}
 	want := map[string]string{
 		"X-Content-Type-Options": "nosniff",
 		"X-Frame-Options":        "DENY",
@@ -32,7 +40,7 @@ func TestSecurityHeaders(t *testing.T) {
 	for _, path := range []string{"/", "/missing"} {
 		rec := request(h, http.MethodGet, path, "")
 		for k, v := range want {
-			if got := rec.Header().Get(k); got != v {
+			if got := rec.Header().Values(k); len(got) != 1 || got[0] != v {
 				t.Errorf("GET %s: %s = %q, want %q", path, k, got, v)
 			}
 		}
@@ -104,7 +112,7 @@ func TestBodyLimits(t *testing.T) {
 	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(20))
 	r.Post("/native", readAll)
 	web.Post(r, "/typed", echo)
-	web.Post(r, "/typed-large", echo, web.MaxBodySize(100))
+	web.Post(r, "/typed-large", echo, web.RouteBodyLimit(100))
 	h := mustHandler(t, r)
 	small, large := `{"name":"ab"}`, `{"name":"`+strings.Repeat("a", 30)+`"}`
 	tests := []struct {

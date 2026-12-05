@@ -246,7 +246,7 @@ func TestPanicBecomesInternalServerError(t *testing.T) {
 
 func TestRequestIDIsSentAndLogged(t *testing.T) {
 	logs := &logBuffer{}
-	r := web.NewRouter(logging.New(logs, logging.Options{}))
+	r := web.NewRouter(logging.New(logs))
 	r.Get("/", func(http.ResponseWriter, *http.Request) error { return errors.New("db down") })
 	h := mustHandler(t, r)
 	first := request(h, http.MethodGet, "/", "").Header().Get("X-Request-Id")

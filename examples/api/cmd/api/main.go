@@ -17,7 +17,7 @@ import (
 )
 
 func main() {
-	log := logging.New(os.Stderr, logging.Options{})
+	log := logging.New(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, log, os.Args[1:])
 	stop()

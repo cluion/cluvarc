@@ -19,8 +19,7 @@ const (
 )
 
 // Op is a comparison operator for WhereOp.
-// Text comparison follows the column collation, which differs by database:
-// MySQL ignores case for = and LIKE by default, PostgreSQL does not, and SQLite's LIKE ignores ASCII case only.
+// Text comparison follows the column collation, which differs by database: MySQL ignores case for = and LIKE by default, PostgreSQL does not, and SQLite's LIKE ignores ASCII case only.
 type Op string
 
 // Comparison operators.
@@ -247,7 +246,8 @@ func (q Query[T]) Exists(ctx context.Context) (bool, error) {
 }
 
 // Update sets the given columns on every matching row and returns how many rows the database reports as affected.
-// It needs at least one condition. On MySQL, rows whose values do not change are not counted.
+// It needs at least one condition.
+// On MySQL, rows whose values do not change are not counted.
 func (q Query[T]) Update(ctx context.Context, set map[string]any) (int64, error) {
 	if err := q.checkWrite(); err != nil {
 		return 0, err

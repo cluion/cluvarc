@@ -43,13 +43,13 @@ type route struct {
 }
 
 // NewRouter creates a Router; log receives server errors and panics from handlers.
-// Every response gets the default security headers, cross-origin browser requests that change state are rejected,
-// and request bodies are limited; options adjust the last two. Option errors are reported by Handler.
+// Every response gets the default security headers, cross-origin browser requests that change state are rejected, and request bodies are limited; options adjust the last two.
+// Option errors are reported by Handler.
 func NewRouter(log *slog.Logger, opts ...RouterOption) *Router {
 	if log == nil {
 		panic("web: NewRouter requires a logger")
 	}
-	t := &table{log: log, csrf: http.NewCrossOriginProtection(), maxBody: DefaultMaxBodySize}
+	t := &table{log: log, csrf: http.NewCrossOriginProtection(), maxBody: DefaultBodyLimit}
 	for _, opt := range opts {
 		if opt == nil {
 			t.errs = append(t.errs, errors.New("web: NewRouter: nil option"))

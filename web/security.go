@@ -20,8 +20,8 @@ func TrustedOrigins(origins ...string) RouterOption {
 	}
 }
 
-// BodyLimit sets the request body limit in bytes for every route, DefaultMaxBodySize by default.
-// A typed route can set its own limit with MaxBodySize.
+// BodyLimit sets the request body limit in bytes for every route, DefaultBodyLimit by default.
+// A typed route can set its own limit with RouteBodyLimit.
 func BodyLimit(n int64) RouterOption {
 	return func(t *table) {
 		if n <= 0 {
@@ -33,10 +33,18 @@ func BodyLimit(n int64) RouterOption {
 }
 
 // setSecurityHeaders adds the default security headers; handlers may override them.
+// The header values are shared, so setting them allocates nothing.
+// Header.Set and Header.Add replace or copy a value of length 1 and never change it.
+var (
+	nosniff        = []string{"nosniff"}
+	frameDeny      = []string{"DENY"}
+	referrerPolicy = []string{"strict-origin-when-cross-origin"}
+)
+
 func setSecurityHeaders(h http.Header) {
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h["X-Content-Type-Options"] = nosniff
+	h["X-Frame-Options"] = frameDeny
+	h["Referrer-Policy"] = referrerPolicy
 }
 
 // limitBody caps how much of the request body a native handler can read; reading past the limit fails with *http.MaxBytesError.

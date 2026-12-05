@@ -46,7 +46,8 @@ func Concurrency(n int) WorkerOption { return func(w *Worker) { w.concurrency = 
 // PollInterval sets how long the worker waits before looking again when no job is ready, 1 second by default.
 func PollInterval(d time.Duration) WorkerOption { return func(w *Worker) { w.poll = d } }
 
-// NewWorker creates a worker on db; log receives job failures. Option errors are reported by Start.
+// NewWorker creates a worker on db; log receives job failures.
+// Option errors are reported by Start.
 func NewWorker(db *database.DB, log *slog.Logger, opts ...WorkerOption) *Worker {
 	if db == nil || log == nil {
 		panic("queue: NewWorker requires a database and a logger")
@@ -64,11 +65,12 @@ func NewWorker(db *database.DB, log *slog.Logger, opts ...WorkerOption) *Worker 
 	return w
 }
 
-// Handle registers fn to run job; call it before the app runs. Registration errors are reported by Start.
+// Handle registers fn to run job; call it before the app runs.
+// Registration errors are reported by Start.
 func Handle[T any](w *Worker, job Job[T], fn func(ctx context.Context, payload T) error) {
 	switch {
 	case job.name == "":
-		w.errs = append(w.errs, errors.New("queue: Handle with a job not made by NewJob"))
+		w.errs = append(w.errs, errors.New("queue: Handle with a job not made by MustJob"))
 		return
 	case fn == nil:
 		w.errs = append(w.errs, fmt.Errorf("queue: Handle %s: nil handler", job.name))
@@ -87,6 +89,7 @@ func Handle[T any](w *Worker, job Job[T], fn func(ctx context.Context, payload T
 	}}
 }
 
+// ID returns ModuleID, so an App can register only one Worker.
 func (w *Worker) ID() cluvarc.ModuleID { return ModuleID }
 
 // Start reports configuration and registration errors before any job runs.

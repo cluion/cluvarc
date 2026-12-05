@@ -1,4 +1,16 @@
 // Package web provides the HTTP layer: a router with groups and middleware, native and typed handlers, unified error responses, static files and the HTTP server module.
+//
+// # Typed handlers
+//
+// Get, Post, Put, Patch and Delete register a func(context.Context, In) (Out, error), where In is a struct.
+// Fields tagged path, query or header are filled from the route wildcard, the query parameter or the request header of that name.
+// Other exported fields come from the JSON body; GET handlers read no body.
+// A body that is not application/json gets 415, and one larger than the limit gets 413; see BodyLimit and RouteBodyLimit.
+// Invalid JSON, duplicate or unknown members and values of the wrong type get 400; AllowUnknownFields accepts unknown members.
+// A parameter that does not parse, is repeated or is not valid UTF-8 gets 400 too.
+// If In or *In has a Validate() error method, it runs after binding, and returning validation.Errors from it gets 422 with the field errors.
+// Out is written as JSON with 200, or with the status that Status sets; with 204, Out must be struct{}.
+// An error the handler returns goes to the same error adapter as the errors of native handlers.
 package web
 
 import (

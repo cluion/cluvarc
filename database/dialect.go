@@ -15,7 +15,7 @@ type Dialect struct {
 	transactionalDDL bool
 }
 
-// Supported dialects.
+// Supported dialects; pass one of them to New as it is, never a copy.
 var (
 	Postgres = &Dialect{name: "postgres", quote: '"', numbered: true, returning: true, transactionalDDL: true}
 	MySQL    = &Dialect{name: "mysql", quote: '`'}

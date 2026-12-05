@@ -28,13 +28,20 @@ type Local struct {
 	dir string
 }
 
+// Directories and files are created without access for other users, as stored files are often private.
+// The group may read them, so a web server in the app's group can serve them.
+const (
+	dirMode  = 0o750
+	fileMode = 0o640
+)
+
 // NewLocal returns a disk rooted at dir, creating the directory if it does not exist.
 func NewLocal(dir string) (*Local, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := os.MkdirAll(abs, dirMode); err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
 	return &Local{dir: abs}, nil
@@ -77,11 +84,11 @@ func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
 	}
 	defer root.Close()
 	dir := path.Dir(p)
-	if err := root.MkdirAll(dir, 0o755); err != nil {
+	if err := root.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("storage: put %s: %w", p, err)
 	}
 	tmp := path.Join(dir, ".tmp-"+rand.Text())
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if err != nil {
 		return fmt.Errorf("storage: put %s: %w", p, err)
 	}

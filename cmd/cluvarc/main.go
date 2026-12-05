@@ -1,7 +1,6 @@
 // Command cluvarc is the Cluvarc development tool.
 //
-// It creates projects and module files, checks module boundaries, rebuilds the app while you work, builds releases,
-// and forwards migrate, route list, queue and schedule commands to the app's own binary, which offers them in production too.
+// It creates projects and module files, checks module boundaries, rebuilds the app while you work, builds releases, and forwards migrate, route list, queue and schedule commands to the app's own binary, which offers them in production too.
 package main
 
 import (

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"go.cluion.com/cluvarc/internal/textvalue"
 )
@@ -173,6 +174,10 @@ func (b *binder) bind(w http.ResponseWriter, r *http.Request, in reflect.Value, 
 		}
 		if n > 1 {
 			return NewError(http.StatusBadRequest, fmt.Sprintf("%s %q must not be repeated", p.src.label(), p.name))
+		}
+		// A JSON body must be valid UTF-8 too, and a bound string may end up in a JSON response.
+		if !utf8.ValidString(raw) {
+			return NewError(http.StatusBadRequest, fmt.Sprintf("%s %q must be valid UTF-8", p.src.label(), p.name))
 		}
 		if err := textvalue.Set(in.Field(p.index), raw); err != nil {
 			return &Error{Status: http.StatusBadRequest, Detail: fmt.Sprintf("invalid %s %q", p.src.label(), p.name), Err: err}

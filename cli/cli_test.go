@@ -209,13 +209,16 @@ func (r runner) Run(ctx context.Context) error {
 	return nil
 }
 
-func TestServeAndModulesRunUntilCanceled(t *testing.T) {
+func TestServeAndAppRunUntilCanceled(t *testing.T) {
 	started := make(chan cluvarc.ModuleID)
-	app := cluvarc.New()
+	app, worker := cluvarc.New(), cluvarc.New()
 	if err := app.Register(runner{"web", started}); err != nil {
 		t.Fatal(err)
 	}
-	cmds := []cli.Command{cli.Serve(app), cli.Modules("queue work", "run queued jobs", runner{"worker", started})}
+	if err := worker.Register(runner{"worker", started}); err != nil {
+		t.Fatal(err)
+	}
+	cmds := []cli.Command{cli.Serve(app), cli.App("queue work", "run queued jobs", worker)}
 	for _, tt := range []struct {
 		args []string
 		want cluvarc.ModuleID
@@ -231,7 +234,9 @@ func TestServeAndModulesRunUntilCanceled(t *testing.T) {
 			t.Errorf("Run(%q) = %v, want a clean shutdown", tt.args, err)
 		}
 	}
-	if err := cli.Run(t.Context(), []string{"serve", "now"}, io.Discard, cmds...); !errors.Is(err, cli.ErrUsage) {
-		t.Errorf("serve with arguments = %v, want a usage error", err)
+	for _, args := range [][]string{{"serve", "now"}, {"queue", "work", "now"}} {
+		if err := cli.Run(t.Context(), args, io.Discard, cmds...); !errors.Is(err, cli.ErrUsage) {
+			t.Errorf("Run(%q) = %v, want a usage error", args, err)
+		}
 	}
 }

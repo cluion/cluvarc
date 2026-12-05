@@ -118,8 +118,8 @@ var errBoom = errors.New("boom")
 func TestRunsDispatchedJobs(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
-		greet := queue.NewJob[greeting]("test.greet")
-		other := queue.NewJob[greeting]("test.other")
+		greet := queue.MustJob[greeting]("test.greet")
+		other := queue.MustJob[greeting]("test.other")
 		for _, name := range []string{"a", "b"} {
 			if err := greet.Dispatch(ctx, db, greeting{Name: name}); err != nil {
 				t.Fatal(err)
@@ -161,7 +161,7 @@ func TestRetriesAndFailures(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
 		const backoff = 50 * time.Millisecond
-		job := queue.NewJob[string]("test.flaky", queue.MaxAttempts(3), queue.Backoff(backoff))
+		job := queue.MustJob[string]("test.flaky", queue.MaxAttempts(3), queue.Backoff(backoff))
 		var mu sync.Mutex
 		calls := map[string][]time.Time{}
 		w := newWorker(db, queue.Concurrency(4))
@@ -191,7 +191,7 @@ func TestRetriesAndFailures(t *testing.T) {
 			}
 		}
 		// A payload that does not decode into string can never succeed.
-		queue.NewJob[int]("test.flaky").Dispatch(ctx, db, 42)
+		queue.MustJob[int]("test.flaky").Dispatch(ctx, db, 42)
 
 		stop := start(t, w)
 		eventually(t, "four failed jobs", func() bool {
@@ -239,7 +239,7 @@ func TestRetriesAndFailures(t *testing.T) {
 
 func TestShutdownReleasesRunningJob(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
-		job := queue.NewJob[int]("test.slow")
+		job := queue.MustJob[int]("test.slow")
 		started := make(chan struct{})
 		var once sync.Once
 		w := newWorker(db)
@@ -261,7 +261,7 @@ func TestShutdownReleasesRunningJob(t *testing.T) {
 
 func TestPermanentFailureDuringShutdownIsKept(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
-		job := queue.NewJob[int]("test.give_up")
+		job := queue.MustJob[int]("test.give_up")
 		started := make(chan struct{})
 		w := newWorker(db)
 		queue.Handle(w, job, func(ctx context.Context, _ int) error {
@@ -282,7 +282,7 @@ func TestPermanentFailureDuringShutdownIsKept(t *testing.T) {
 func TestReclaimsStaleJobsFirst(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
-		job := queue.NewJob[int]("test.order")
+		job := queue.MustJob[int]("test.order")
 		job.Dispatch(ctx, db, 1)
 		job.Dispatch(ctx, db, 2)
 		// Job 2 belongs to a worker that died; job 1 is ready and older.
@@ -308,7 +308,7 @@ func TestReclaimsStaleJobsFirst(t *testing.T) {
 func TestReclaimsJobsOfStoppedWorkers(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
-		job := queue.NewJob[int]("test.abandoned", queue.MaxAttempts(2))
+		job := queue.MustJob[int]("test.abandoned", queue.MaxAttempts(2))
 		job.Dispatch(ctx, db, 1)
 		job.Dispatch(ctx, db, 2)
 		// Pretend a worker took both and died: job 1 has an attempt left, job 2 does not.
@@ -341,7 +341,7 @@ func TestReclaimsJobsOfStoppedWorkers(t *testing.T) {
 
 func TestConcurrentWorkersRunEachJobOnce(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
-		job := queue.NewJob[int]("test.count")
+		job := queue.MustJob[int]("test.count")
 		const total = 40
 		for i := range total {
 			if err := job.Dispatch(t.Context(), db, i); err != nil {
@@ -372,7 +372,7 @@ func TestConcurrentWorkersRunEachJobOnce(t *testing.T) {
 
 func TestStartReportsSetupErrors(t *testing.T) {
 	db := dbtest.Open(t, database.SQLite)
-	ok := queue.NewJob[int]("test.ok")
+	ok := queue.MustJob[int]("test.ok")
 	tests := []struct {
 		name  string
 		setup func() *queue.Worker
@@ -399,7 +399,7 @@ func TestStartReportsSetupErrors(t *testing.T) {
 			w := newWorker(db)
 			queue.Handle(w, queue.Job[int]{}, func(context.Context, int) error { return nil })
 			return w
-		}, "not made by NewJob"},
+		}, "not made by MustJob"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -412,17 +412,17 @@ func TestStartReportsSetupErrors(t *testing.T) {
 
 func TestNewJobRejectsBadDefinitions(t *testing.T) {
 	for name, make := range map[string]func(){
-		"empty name":     func() { queue.NewJob[int]("") },
-		"uppercase name": func() { queue.NewJob[int]("User.Send") },
-		"empty part":     func() { queue.NewJob[int]("user..send") },
-		"zero attempts":  func() { queue.NewJob[int]("a", queue.MaxAttempts(0)) },
-		"zero backoff":   func() { queue.NewJob[int]("a", queue.Backoff(0)) },
-		"zero timeout":   func() { queue.NewJob[int]("a", queue.Timeout(0)) },
+		"empty name":     func() { queue.MustJob[int]("") },
+		"uppercase name": func() { queue.MustJob[int]("User.Send") },
+		"empty part":     func() { queue.MustJob[int]("user..send") },
+		"zero attempts":  func() { queue.MustJob[int]("a", queue.MaxAttempts(0)) },
+		"zero backoff":   func() { queue.MustJob[int]("a", queue.Backoff(0)) },
+		"zero timeout":   func() { queue.MustJob[int]("a", queue.Timeout(0)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
-					t.Fatal("NewJob should panic")
+					t.Fatal("MustJob should panic")
 				}
 			}()
 			make()
@@ -432,13 +432,13 @@ func TestNewJobRejectsBadDefinitions(t *testing.T) {
 
 func TestDispatchErrors(t *testing.T) {
 	db := dbtest.Open(t, database.SQLite)
-	if err := queue.NewJob[int]("test.a").Dispatch(t.Context(), db, 1, queue.Delay(-time.Second)); err == nil {
+	if err := queue.MustJob[int]("test.a").Dispatch(t.Context(), db, 1, queue.Delay(-time.Second)); err == nil {
 		t.Fatal("a negative delay should be rejected")
 	}
-	if err := queue.NewJob[chan int]("test.b").Dispatch(t.Context(), db, make(chan int)); err == nil {
+	if err := queue.MustJob[chan int]("test.b").Dispatch(t.Context(), db, make(chan int)); err == nil {
 		t.Fatal("a payload that cannot be encoded should be rejected")
 	}
-	if err := queue.NewJob[int]("test.c").Dispatch(t.Context(), db, 1); err == nil || !strings.Contains(err.Error(), "queue: dispatch test.c") {
+	if err := queue.MustJob[int]("test.c").Dispatch(t.Context(), db, 1); err == nil || !strings.Contains(err.Error(), "queue: dispatch test.c") {
 		t.Fatalf("dispatch without the jobs table = %v, want a dispatch error", err)
 	}
 	if !errors.Is(queue.Permanent(errBoom), errBoom) || queue.Permanent(nil) != nil {

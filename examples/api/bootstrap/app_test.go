@@ -32,7 +32,7 @@ func newApp(t *testing.T, log io.Writer) (*bootstrap.App, *database.DB, string) 
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.StorageDir = t.TempDir()
 	cfg.SessionSecure = false
-	a, err := bootstrap.New(cfg, db, logging.New(log, logging.Options{}))
+	a, err := bootstrap.New(cfg, db, logging.New(log))
 	if err != nil {
 		t.Fatal(err)
 	}

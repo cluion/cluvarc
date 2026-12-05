@@ -224,7 +224,7 @@ func TestShutdownTimeoutWhenRunnerIgnoresCancel(t *testing.T) {
 	// release lets the stuck runner exit after the test so its goroutine does not leak.
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	app := cluvarc.New(cluvarc.WithShutdownTimeout(50 * time.Millisecond))
+	app := cluvarc.New(cluvarc.ShutdownTimeout(50 * time.Millisecond))
 	err := app.Register(
 		&lifecycle{id: "a", rec: rec},
 		// stuck ignores ctx, like a runner that never honors cancellation.
@@ -302,7 +302,7 @@ func TestRunWithCanceledContextStartsNothing(t *testing.T) {
 
 func TestRunRejectsNonPositiveShutdownTimeout(t *testing.T) {
 	rec := &recorder{}
-	app := cluvarc.New(cluvarc.WithShutdownTimeout(0))
+	app := cluvarc.New(cluvarc.ShutdownTimeout(0))
 	if err := app.Register(&lifecycle{id: "a", rec: rec}); err != nil {
 		t.Fatal(err)
 	}

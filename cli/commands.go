@@ -31,9 +31,10 @@ func Serve(app cluvarc.Runner) Command {
 	}
 }
 
-// Modules is a command that runs only mods, as an application of their own, until the context is canceled.
-// Use it for a process that does part of the work, such as Modules("queue work", "run queued jobs", db, worker).
-func Modules(name, text string, mods ...cluvarc.Module) Command {
+// App is a command that runs app until the context is canceled, as Serve does under another name.
+// Use it for a process that does part of the work, with an App that registers only some modules:
+// App("queue work", "run queued jobs", workerApp), where workerApp is built with the same options as the main App.
+func App(name, text string, app cluvarc.Runner) Command {
 	return Command{
 		Name:  name,
 		Usage: []Usage{{Text: text + " until interrupted"}},
@@ -41,11 +42,7 @@ func Modules(name, text string, mods ...cluvarc.Module) Command {
 			if len(args) > 0 {
 				return fmt.Errorf("%w: %s takes no arguments", ErrUsage, name)
 			}
-			a := cluvarc.New()
-			if err := a.Register(mods...); err != nil {
-				return err
-			}
-			return a.Run(ctx)
+			return app.Run(ctx)
 		},
 	}
 }

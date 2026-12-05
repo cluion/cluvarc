@@ -1,0 +1,85 @@
+# Runs on GitHub Actions and on Gitea Actions, which reads .github/workflows when the repository has no .gitea/workflows.
+# Gitea needs its default DEFAULT_ACTIONS_URL (github) to resolve the actions below.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: cluvarc
+          POSTGRES_PASSWORD: cluvarc
+          POSTGRES_DB: cluvarc_test
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U cluvarc -d cluvarc_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4.11
+        env:
+          MYSQL_ROOT_PASSWORD: cluvarc
+          MYSQL_DATABASE: cluvarc_test
+        ports:
+          - 3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pcluvarc"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.27.x
+          check-latest: true
+
+      - name: Database addresses
+        env:
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+          MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+        run: |
+          # GitHub runs steps on the host, where the service ports are published.
+          # Gitea's runner runs them in a container on the services' network, where each service has its own name.
+          if getent hosts postgres >/dev/null; then
+            pg=postgres:5432 my=mysql:3306
+          else
+            pg=127.0.0.1:$PG_PORT my=127.0.0.1:$MYSQL_PORT
+          fi
+          {
+            echo "CLUVARC_TEST_POSTGRES_DSN=postgres://cluvarc:cluvarc@$pg/cluvarc_test?sslmode=disable"
+            echo "CLUVARC_TEST_MYSQL_DSN=root:cluvarc@tcp($my)/cluvarc_test?parseTime=true&multiStatements=true"
+            echo "CLUVARC_TEST_REQUIRE_DATABASES=1"
+          } >> "$GITHUB_ENV"
+
+      # Tidy also fills the module cache that the project template test needs, since it runs offline.
+      - name: Modules are tidy and verified
+        run: |
+          go mod tidy -diff
+          go mod verify
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Vet other platforms
+        run: |
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+      - name: Module boundaries
+        run: |
+          for dir in examples/api examples/modular; do
+            (cd "$dir" && go run go.cluion.com/cluvarc/cmd/cluvarc module check)
+          done
+      - name: Test
+        run: go test -race -cover ./...
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

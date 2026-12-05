@@ -36,7 +36,7 @@ func New(cfg Config, log *slog.Logger) (*cluvarc.App, error) {
 	orders := order.New(users)
 	main := app.New(log, orders)
 
-	a := cluvarc.New(cluvarc.WithShutdownTimeout(cfg.ShutdownTimeout))
+	a := cluvarc.New(cluvarc.ShutdownTimeout(cfg.ShutdownTimeout))
 	// Registration order is start order: register dependencies first.
 	if err := a.Register(users, orders, main); err != nil {
 		return nil, err

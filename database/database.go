@@ -29,12 +29,14 @@ type DB struct {
 
 // New wraps db with its dialect; configure the pool on db itself, such as with SetMaxOpenConns.
 func New(db *sql.DB, d *Dialect) *DB {
-	if db == nil || d == nil {
-		panic("database: New requires a *sql.DB and a dialect")
+	// Dialects are compared by identity, so a copy or a hand-made Dialect would build wrong SQL.
+	if db == nil || d != Postgres && d != MySQL && d != SQLite {
+		panic("database: New requires a *sql.DB and one of Postgres, MySQL or SQLite")
 	}
 	return &DB{DB: db, dialect: d}
 }
 
+// ID returns "framework.database", so an App can register only one DB.
 func (db *DB) ID() cluvarc.ModuleID { return "framework.database" }
 
 // Dialect returns the database dialect.

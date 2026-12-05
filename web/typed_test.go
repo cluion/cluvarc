@@ -30,7 +30,7 @@ func (in updateUser) Validate() error {
 
 func echo[T any](_ context.Context, in T) (T, error) { return in, nil }
 
-func typedRouter(t *testing.T, register func(r *web.Router)) http.Handler {
+func typedRouter(t testing.TB, register func(r *web.Router)) http.Handler {
 	t.Helper()
 	r, _ := newRouter()
 	register(r)
@@ -83,10 +83,11 @@ func TestTypedStatusOptions(t *testing.T) {
 
 func TestTypedRejectsBadRequests(t *testing.T) {
 	type page struct {
-		Page int `query:"page"`
+		Page int    `query:"page"`
+		Term string `query:"q"`
 	}
 	h := typedRouter(t, func(r *web.Router) {
-		web.Put(r, "/users/{id}", echo[updateUser], web.MaxBodySize(64))
+		web.Put(r, "/users/{id}", echo[updateUser], web.RouteBodyLimit(64))
 		web.Get(r, "/pages", echo[page])
 	})
 	tests := []struct {
@@ -111,6 +112,7 @@ func TestTypedRejectsBadRequests(t *testing.T) {
 		{"invalid path value", "PUT", "/users/abc", "application/json", `{"name":"Ada"}`, 400, `invalid path parameter "id"`},
 		{"invalid query value", "GET", "/pages?page=x", "", ``, 400, `invalid query parameter "page"`},
 		{"repeated query value", "GET", "/pages?page=1&page=2", "", ``, 400, `query parameter "page" must not be repeated`},
+		{"invalid UTF-8", "GET", "/pages?q=%85", "", ``, 400, `query parameter "q" must be valid UTF-8`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,7 +237,7 @@ func TestTypedRegistrationErrors(t *testing.T) {
 		{"embedded body with params", func(r *web.Router) { web.Put(r, "/x/{id}", echo[mixedEmbedded]) }, "embedded field Meta: not supported when the input also has path, query or header fields"},
 		{"nil handler", func(r *web.Router) { web.Post[struct{}, out](r, "/x", nil) }, "nil handler"},
 		{"nil option", func(r *web.Router) { web.Post(r, "/x", echo[struct{}], nil) }, "nil option"},
-		{"non-positive body limit", func(r *web.Router) { web.Post(r, "/x", echo[struct{}], web.MaxBodySize(0)) }, "max body size 0 must be positive"},
+		{"non-positive body limit", func(r *web.Router) { web.Post(r, "/x", echo[struct{}], web.RouteBodyLimit(0)) }, "RouteBodyLimit 0 must be positive"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
