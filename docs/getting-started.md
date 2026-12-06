@@ -253,7 +253,8 @@ The router's own middleware, such as `sessions.Middleware` below, also runs for 
 
 ```go
 router := web.NewRouter(log, web.RenderErrors(func(w http.ResponseWriter, r *http.Request, p web.Problem) error {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	// Browsers ask for HTML; API clients, a page's fetch calls and the project's tests do not, so they keep problem+json.
+	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		return web.WriteProblem(w, r, p)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -287,6 +288,8 @@ router.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
 })
 ```
 
+- Sessions are stored in the tables of `auth.Migrations(db.Dialect())`. Add it to `migration.New` with the other migrations, as `examples/api` does, or the first sign-in fails with 500.
+- When no user has the email, check the password against a fixed hash anyway, as `Authenticate` in `examples/api` does. Otherwise an unknown email answers faster than a wrong password, and the time tells which accounts exist.
 - `GET /notes?page=2` without a session redirects to `/login?next=%2Fnotes%3Fpage%3D2`. Leave out the sign-in form's `action`, so it posts to that same URL and `ReturnTo` finds the page to go back to.
 - `ReturnTo` takes only paths on this site, so a crafted sign-in link cannot send the user to another site afterwards.
 - Keep API routes behind `auth.Required`: a script's `fetch` follows a redirect and gets the sign-in page instead of a 401.

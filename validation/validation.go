@@ -1,4 +1,9 @@
 // Package validation checks typed input with composable rules and reports field errors that are safe to show to clients.
+//
+// A rule has the type of the field it checks.
+// Min, Max and OneOf take it from their arguments, and an untyped constant such as 1 makes them int rules, so other number types name theirs:
+//
+//	validation.Field("product_id", in.ProductID, validation.Min[int64](1))
 package validation
 
 import "strings"

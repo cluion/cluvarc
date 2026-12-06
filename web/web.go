@@ -14,10 +14,14 @@
 // A parameter that does not parse, is repeated or is not valid UTF-8 gets 400 too.
 // As browsers send them, an empty value leaves a field that is not a string at its zero value, and a bool field takes on as true.
 // If In or *In has a Validate() error method, it runs after binding, and returning validation.Errors from it gets 422 with the field errors.
+// Path, query, header and form tags work only on fields of In itself, not of a struct it embeds.
+// An embedded struct may hold JSON body fields, unless In also has path, query or header fields; then the body fields must be named fields of In.
+// Router.Handler reports a typed route with such an In, so the app does not start; Bind returns the error on every request, which answers 500.
 // Out is written as JSON with 200, or with the status that Status sets; with 204, Out must be struct{}.
 // If Out or *Out has a SetHeader(http.Header) method, it runs before the status is written, so Out can set headers such as Location or ETag.
 // An error the handler returns goes to the same error adapter as the errors of native handlers.
 // Bind gives native handlers the same binding, such as for a form whose handler renders HTML.
+// A native handler also reads uploaded files and chooses the status per request, such as 200 for a replayed request whose first answer was 201; a typed handler does neither.
 //
 // # Errors
 //
