@@ -44,11 +44,12 @@ type table struct {
 }
 
 type route struct {
-	method string
-	path   string
-	h      Handler
-	mws    []Middleware
-	static string // the prefix of the Static call that added it
+	method  string
+	path    string
+	h       Handler
+	mws     []Middleware
+	maxBody int64
+	static  string // the prefix of the Static call that added it
 }
 
 // NewRouter creates a Router; log receives server errors and panics from handlers.
@@ -146,27 +147,29 @@ func (r *Router) Delete(path string, h Handler) { r.Handle(http.MethodDelete, pa
 // The path is appended to the group prefix and uses http.ServeMux wildcards such as {id} and {path...}.
 // A path ending in / matches only that exact path; use a {name...} wildcard to match a subtree.
 func (r *Router) Handle(method, path string, h Handler) {
-	r.add(method, path, func(string) (Handler, error) {
+	r.add(method, path, func(string) (Handler, int64, error) {
 		if h == nil {
-			return nil, errors.New("nil handler")
+			return nil, 0, errors.New("nil handler")
 		}
-		return limitBody(h, r.bodyLimit()), nil
+		return limitBody(h, r.bodyLimit()), r.bodyLimit(), nil
 	})
 }
 
-func (r *Router) add(method, path string, build func(full string) (Handler, error)) {
+// add registers the handler that build returns, with the body limit that applies to the route's middleware too.
+func (r *Router) add(method, path string, build func(full string) (Handler, int64, error)) {
 	r.checkOpen()
 	r.routed = true
 	full, err := r.join(method, path)
 	var h Handler
+	var maxBody int64
 	if err == nil {
-		h, err = build(full)
+		h, maxBody, err = build(full)
 	}
 	if err != nil {
 		r.fail(fmt.Errorf("web: %s %s: %w", method, r.prefix+path, err))
 		return
 	}
-	r.table.routes = append(r.table.routes, route{method: method, path: full, h: h, mws: r.mws})
+	r.table.routes = append(r.table.routes, route{method: method, path: full, h: h, mws: r.mws, maxBody: maxBody})
 }
 
 func (r *Router) join(method, path string) (string, error) {
@@ -214,7 +217,7 @@ func (r *Router) Handler() (http.Handler, error) {
 	}
 	t.rejects = make(map[int]http.Handler)
 	for _, e := range []*Error{NewError(http.StatusNotFound, ""), NewError(http.StatusMethodNotAllowed, ""), NewError(http.StatusForbidden, "cross-origin request rejected")} {
-		t.rejects[e.Status] = endpoint{h: t.chain(func(http.ResponseWriter, *http.Request) error { return e }, r.mws), t: t}
+		t.rejects[e.Status] = endpoint{h: t.chain(func(http.ResponseWriter, *http.Request) error { return e }, r.mws), t: t, maxBody: t.maxBody}
 	}
 	t.handler = rootHandler{mux: mux, t: t}
 	return t.handler, nil
@@ -239,7 +242,7 @@ func register(mux *http.ServeMux, rt route, t *table) (err error) {
 			err = fmt.Errorf("web: %s %s: %s", rt.method, rt.path, msg)
 		}
 	}()
-	mux.Handle(rt.method+" "+rt.path, endpoint{h: t.chain(rt.h, rt.mws), t: t})
+	mux.Handle(rt.method+" "+rt.path, endpoint{h: t.chain(rt.h, rt.mws), t: t, maxBody: rt.maxBody})
 	return nil
 }
 

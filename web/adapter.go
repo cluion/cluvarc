@@ -256,8 +256,9 @@ func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 
 // endpoint adapts a route's handler chain to http.Handler and turns errors and panics into error responses.
 type endpoint struct {
-	h Handler
-	t *table
+	h       Handler
+	t       *table
+	maxBody int64
 }
 
 // reached holds the request as the route's own handler received it, so an error renderer sees what middleware added.
@@ -289,6 +290,10 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rw = &responseWriter{ResponseWriter: w, t: e.t, req: r}
 	}
 	rw.matched = true
+	// The body limit applies before the middleware, which may read the body too.
+	limited := *r
+	limited.Body = http.MaxBytesReader(w, r.Body, e.maxBody)
+	r = &limited
 	var rc *reached
 	if e.t.render != nil {
 		// Only a renderer needs it, so routers without one pay nothing per request.

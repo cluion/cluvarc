@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -187,6 +188,46 @@ func TestGroupBodyLimit(t *testing.T) {
 	for _, want := range []string{`BodyLimit in "/late" after routes were added`, `BodyLimit 0 in "/zero"`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Handler error = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
+func TestMiddlewareReadsWithinTheBodyLimit(t *testing.T) {
+	// A middleware that reads the body, such as to check a signature, puts it back for the handler.
+	var readErr error
+	peek := func(next web.Handler) web.Handler {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			b, err := io.ReadAll(r.Body)
+			if readErr = err; err != nil {
+				return err
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			return next(w, r)
+		}
+	}
+	type in struct {
+		Name string `json:"name"`
+	}
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(20))
+	r.Use(peek)
+	r.Post("/native", func(http.ResponseWriter, *http.Request) error { return nil })
+	web.Post(r, "/typed", func(_ context.Context, v in) (in, error) { return v, nil }, web.RouteBodyLimit(100))
+	h := mustHandler(t, r)
+	large := `{"name":"` + strings.Repeat("a", 30) + `"}`
+	tests := []struct {
+		path    string
+		want    int
+		limited bool
+	}{
+		{"/native", 413, true},
+		{"/typed", 200, false}, // the route's own limit, not the router's
+		{"/missing", 413, true},
+	}
+	for _, tt := range tests {
+		readErr = nil
+		var tooLarge *http.MaxBytesError
+		if rec := request(h, http.MethodPost, tt.path, large); rec.Code != tt.want || errors.As(readErr, &tooLarge) != tt.limited {
+			t.Errorf("POST %s with %d bytes = %d, middleware read error %v; want %d, limited %v", tt.path, len(large), rec.Code, readErr, tt.want, tt.limited)
 		}
 	}
 }

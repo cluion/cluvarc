@@ -70,7 +70,7 @@ func Delete[In, Out any](r *Router, path string, fn func(context.Context, In) (O
 }
 
 func typed[In, Out any](r *Router, method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) {
-	r.add(method, path, func(full string) (Handler, error) {
+	r.add(method, path, func(full string) (Handler, int64, error) {
 		return newTyped(method, full, fn, opts, r.bodyLimit())
 	})
 }
@@ -78,30 +78,31 @@ func typed[In, Out any](r *Router, method, path string, fn func(context.Context,
 // newTyped analyzes In once at registration and returns the handler that binds, validates, calls fn and writes Out.
 // Fields tagged path, query, header or form come from those sources; other exported fields come from the JSON body.
 // If In or *In has a Validate() error method, it runs after binding; return validation.Errors from it to get 422.
-func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption, maxBody int64) (Handler, error) {
+// It also returns the route's body limit.
+func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption, maxBody int64) (Handler, int64, error) {
 	if fn == nil {
-		return nil, errors.New("nil handler")
+		return nil, 0, errors.New("nil handler")
 	}
 	cfg := typedConfig{status: http.StatusOK, maxBody: maxBody}
 	for _, opt := range opts {
 		if opt == nil {
-			return nil, errors.New("nil option")
+			return nil, 0, errors.New("nil option")
 		}
 		opt(&cfg)
 	}
 	if cfg.status < 200 || cfg.status > 299 {
-		return nil, fmt.Errorf("status %d is not a 2xx success status", cfg.status)
+		return nil, 0, fmt.Errorf("status %d is not a 2xx success status", cfg.status)
 	}
 	if cfg.maxBody <= 0 {
-		return nil, fmt.Errorf("RouteBodyLimit %d must be positive", cfg.maxBody)
+		return nil, 0, fmt.Errorf("RouteBodyLimit %d must be positive", cfg.maxBody)
 	}
 	noBody := cfg.status == http.StatusNoContent
 	if noBody && reflect.TypeFor[Out]() != reflect.TypeFor[struct{}]() {
-		return nil, fmt.Errorf("status 204 sends no body, so the output type must be struct{}, not %s", reflect.TypeFor[Out]())
+		return nil, 0, fmt.Errorf("status 204 sends no body, so the output type must be struct{}, not %s", reflect.TypeFor[Out]())
 	}
 	b, err := newBinder(reflect.TypeFor[In](), method, path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	_, validates := any((*In)(nil)).(validator)
 	_, setsHeader := any((*Out)(nil)).(headerSetter)
@@ -133,5 +134,5 @@ func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Ou
 			return nil
 		}
 		return JSON(w, cfg.status, out)
-	}, nil
+	}, cfg.maxBody, nil
 }
