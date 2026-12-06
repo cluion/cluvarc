@@ -177,6 +177,7 @@ Where to publish:
 
 - Inside a transaction, listeners that write through the same `database.DB` take part in it and are undone with it.
 - Listeners that act outside the database, such as by sending mail, are not undone. When listeners do that, publish in `db.AfterCommit`, which waits until the outermost transaction commits and drops the call if it rolls back, or have the listener dispatch a job, which commits with the transaction.
+- On PostgreSQL, a statement that fails ends the whole transaction. After one listener's write fails, such as on a unique key, the other listeners' writes fail and so does the commit, even if the publisher only logs the error. A listener whose write may fail runs it in `db.Transaction`, which inside a transaction is a savepoint, so a failure undoes only its own work.
 - Once the data is committed, log the error from `Publish` instead of returning it. Returned from a job handler, it would run the job, and repeat its work, again.
 
 ```go

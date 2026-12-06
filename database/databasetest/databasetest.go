@@ -15,10 +15,18 @@ import (
 
 // URL returns a DSN like dsn for an empty database that only t uses and that is dropped when t ends; it keeps dsn's parameters.
 // On PostgreSQL the database is a new schema in dsn's database, which the DSN selects with search_path.
-// On MySQL it is a new database on dsn's server, named after dsn's database with a random suffix, such as app_test_k3x9q2m7a1bz for app_test, or cluvarc_t_k3x9q2m7a1bz when dsn names none.
+// On MySQL it is a new database on dsn's server, named after dsn's database with a random suffix, such as app_test_k3x6q2m7a4bz for app_test, or cluvarc_t_k3x6q2m7a4bz when dsn names none.
 // On SQLite it is a new file in t's temporary directory.
 // dsn's user needs the right to create and drop schemas, or databases with those names, such as GRANT ALL ON `app\_test\_%`.* on MySQL.
 // It connects with the driver that the test binary registered as pgx or postgres, or as mysql, such as through the app's own import.
+//
+// A test binary that is killed, such as by go test -timeout, leaves its schema or database behind.
+// While no tests run, list them by name and drop each with DROP SCHEMA name CASCADE or DROP DATABASE name:
+//
+//	SELECT nspname FROM pg_namespace WHERE nspname ~ '^cluvarc_t_[a-z2-7]{12}$'; -- PostgreSQL
+//	SHOW DATABASES WHERE `Database` REGEXP '^app_test_[a-z2-7]{12}$'; -- MySQL, for app_test
+//
+// Match with a regular expression, not LIKE, whose _ matches any character: 'cluvarc_t_%' also matches cluvarc_test.
 func URL(t testing.TB, d *database.Dialect, dsn string) string {
 	t.Helper()
 	if dsn == "" && d != database.SQLite {

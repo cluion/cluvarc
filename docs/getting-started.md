@@ -404,8 +404,9 @@ cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.Postgres, url))
 ```
 
 - With SQLite it is a file in the test's temporary directory.
-- With PostgreSQL it is a new schema in the database that `TEST_DATABASE_URL` names. With MySQL it is a new database on that server, named after the one the URL names with a random suffix, such as `app_test_k3x9q2m7a1bz` for `app_test`, so a user granted only ``app\_test\_%`` can run the tests. The user needs the right to create and drop those schemas or databases.
+- With PostgreSQL it is a new schema in the database that `TEST_DATABASE_URL` names. With MySQL it is a new database on that server, named after the one the URL names with a random suffix, such as `app_test_k3x6q2m7a4bz` for `app_test`, so a user granted only ``app\_test\_%`` can run the tests. The user needs the right to create and drop those schemas or databases.
 - It is dropped when the test ends, so tests, and the packages that `go test` runs at the same time, never see each other's data. Call it in each test that needs a database, then run the migrations.
+  A test binary that is killed, such as by `go test -timeout`, leaves it behind; `go doc databasetest.URL` shows how to find and drop those.
 - With PostgreSQL or MySQL, set `TEST_DATABASE_URL` in the environment, CI included: `go test` does not read `.env`. Without it the test is skipped and `go test` still prints `ok`; `-v` lists skipped tests.
 
 ## Build and deploy

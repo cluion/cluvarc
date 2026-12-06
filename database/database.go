@@ -167,6 +167,7 @@ func (db *DB) tx(ctx context.Context) *txState {
 // fn is dropped if the transaction rolls back, or the nested Transaction it was added in does; with MaxAttempts, only the attempt that commits runs its functions.
 // The outermost Transaction runs them in the order they were added, with the ctx it was called with, before it returns.
 // The data stays committed whatever they do, so they handle their own errors, such as by logging them.
+// A panic in one of them propagates from Transaction after the commit, and the later ones do not run; recover in a function that may panic.
 func (db *DB) AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
 	t := db.tx(ctx)
 	if t == nil {

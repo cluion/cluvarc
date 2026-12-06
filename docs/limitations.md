@@ -50,7 +50,11 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - SQLite transactions are `DEFERRED` unless the DSN sets `_txlock=immediate`, as the project template does: a deferred one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
 - `IsUniqueViolation`, `IsForeignKeyViolation`, `IsRetryable` and `ConstraintName` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only.
 - `ConstraintName` returns "" on SQLite, whose errors list only the columns; on MySQL the primary key is always `PRIMARY`.
-- SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. `DB` passes times to SQLite in UTC, so that the text compares in time order; add `_time_format=sqlite` to the DSN when SQL needs to work with them.
+- PostgreSQL returns times in the process's time zone, `time.Local`, while MySQL and SQLite return them in UTC. The instant is the same, but JSON shows the local offset, such as `+08:00`, on one and `Z` on the others; call `.UTC()` on times before writing them, or run the app with `TZ=UTC`.
+- SQLite has no time type:
+  - Declare time columns `DATETIME`, `TIMESTAMP` or `DATE`. modernc.org/sqlite turns only those back into `time.Time`, and every read of a `TEXT` column fails.
+  - It stores a `time.Time` as text, in Go's format unless the DSN sets `_time_format=sqlite`, as the project template does. SQLite's date functions read that format and the one of `DEFAULT CURRENT_TIMESTAMP`, but not Go's.
+  - `DB` passes times to SQLite in UTC, so that the text compares in time order. A `DEFAULT CURRENT_TIMESTAMP` value has no offset, though: it sorts before the same time written from Go and never equals it.
 - A transaction lives in the ctx that `Transaction` passes to its function: only `DB`'s `ExecContext`, `QueryContext` and `QueryRowContext`, and so tables and queries, take part in it.
   The embedded `*sql.DB` never does, and neither does a goroutine that outlives the function.
   The transaction has one connection: goroutines that share its ctx wait for each other, and their nested transactions would interleave, so use it from one goroutine at a time.
