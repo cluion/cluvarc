@@ -199,11 +199,11 @@ func TestMigrationsAreReproducible(t *testing.T) {
 	rollbacks := []struct {
 		module cluvarc.ModuleID
 		steps  int
-	}{{"order", 1}, {"user", 2}, {"framework.auth", 3}, {"framework.queue", 1}}
+	}{{"order", 1}, {"user", 2}, {"framework.auth", 4}, {"framework.queue", 1}}
 	for range 2 {
 		done, err := a.Migrator.Up(ctx)
-		if err != nil || len(done) != 7 {
-			t.Fatalf("Up = %v, %v; want all seven migrations applied", done, err)
+		if err != nil || len(done) != 8 {
+			t.Fatalf("Up = %v, %v; want all eight migrations applied", done, err)
 		}
 		for _, r := range rollbacks {
 			if _, err := a.Migrator.Rollback(ctx, r.module, r.steps); err != nil {

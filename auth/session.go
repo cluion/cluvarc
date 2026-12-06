@@ -19,6 +19,7 @@ import (
 const (
 	DefaultIdleTimeout = 2 * time.Hour
 	DefaultLifetime    = 24 * time.Hour
+	DefaultRememberFor = 30 * 24 * time.Hour
 )
 
 // Flash limits: a message is at most maxFlash bytes, and its cookie lasts flashAge seconds, enough for a redirect but not for an unrelated later page.
@@ -36,6 +37,8 @@ type sessionRow struct {
 	Roles      string `db:"roles"`
 	CreatedAt  int64  `db:"created_at"`
 	LastSeenAt int64  `db:"last_seen_at"`
+	// ExpiresAt is when a session that Remember kept ends, or 0 for one that IdleTimeout and Lifetime end.
+	ExpiresAt int64 `db:"expires_at"`
 }
 
 var sessionRows = database.MustTable[sessionRow]("cluvarc_sessions")
@@ -45,6 +48,7 @@ type Sessions struct {
 	db       *database.DB
 	idle     time.Duration
 	lifetime time.Duration
+	remember time.Duration
 	cookie   string
 	flash    string
 	secure   bool
@@ -59,6 +63,10 @@ func IdleTimeout(d time.Duration) SessionOption { return func(s *Sessions) { s.i
 // Lifetime ends a session this long after sign-in however active it is, DefaultLifetime by default.
 func Lifetime(d time.Duration) SessionOption { return func(s *Sessions) { s.lifetime = d } }
 
+// RememberFor sets how long a session that Remember keeps lasts from sign-in, DefaultRememberFor by default.
+// Browsers keep a cookie for at most 400 days.
+func RememberFor(d time.Duration) SessionOption { return func(s *Sessions) { s.remember = d } }
+
 // InsecureCookie lets the cookies travel over plain HTTP, for local development and tests only.
 // The cookies are then named "session" and "flash" instead of "__Host-session" and "__Host-flash", since that prefix requires Secure.
 // Without it, Chromium, Firefox and Go's cookiejar still send the cookie to http://localhost and http://127.0.0.1, but WebKit does not.
@@ -67,17 +75,17 @@ func InsecureCookie() SessionOption {
 	return func(s *Sessions) { s.secure, s.cookie, s.flash = false, "session", "flash" }
 }
 
-// NewSessions creates the session manager; it panics on a nil database or a non-positive duration.
+// NewSessions creates the session manager; it panics on a nil database or a duration that is not positive.
 func NewSessions(db *database.DB, opts ...SessionOption) *Sessions {
 	if db == nil {
 		panic("auth: NewSessions requires a database")
 	}
-	s := &Sessions{db: db, idle: DefaultIdleTimeout, lifetime: DefaultLifetime, cookie: "__Host-session", flash: "__Host-flash", secure: true}
+	s := &Sessions{db: db, idle: DefaultIdleTimeout, lifetime: DefaultLifetime, remember: DefaultRememberFor, cookie: "__Host-session", flash: "__Host-flash", secure: true}
 	for _, opt := range opts {
 		opt(s)
 	}
-	if s.idle <= 0 || s.lifetime <= 0 {
-		panic(fmt.Sprintf("auth: session durations must be positive, got idle %s and lifetime %s", s.idle, s.lifetime))
+	if s.idle <= 0 || s.lifetime <= 0 || s.remember <= 0 {
+		panic(fmt.Sprintf("auth: session durations must be positive, got idle %s, lifetime %s and remember %s", s.idle, s.lifetime, s.remember))
 	}
 	return s
 }
@@ -87,6 +95,7 @@ type state struct {
 	s       *Sessions
 	current string
 	set     string
+	maxAge  int
 	clear   bool
 	// The flash message the request brought, whether it had a flash cookie and TakeFlash removed it, and the message to send.
 	flashIn  string
@@ -143,7 +152,8 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 		return row, false, fmt.Errorf("auth: load session: %w", err)
 	}
 	now := time.Now().UnixMilli()
-	if now-row.LastSeenAt >= s.idle.Milliseconds() || now-row.CreatedAt >= s.lifetime.Milliseconds() {
+	if row.ExpiresAt != 0 && now >= row.ExpiresAt ||
+		row.ExpiresAt == 0 && (now-row.LastSeenAt >= s.idle.Milliseconds() || now-row.CreatedAt >= s.lifetime.Milliseconds()) {
 		return row, false, nil
 	}
 	if now-row.LastSeenAt >= min(touchInterval, s.idle/10).Milliseconds() {
@@ -186,7 +196,25 @@ func (s *Sessions) Login(ctx context.Context, userID string, roles ...string) er
 	if err != nil {
 		return fmt.Errorf("auth: login: %w", err)
 	}
-	st.current, st.set, st.clear = row.ID, value, false
+	st.current, st.set, st.maxAge, st.clear = row.ID, value, 0, false
+	return nil
+}
+
+// Remember keeps the session that Login started in this request for RememberFor, however long the user is away, with a cookie that outlives the browser, such as when the user ticks "remember me".
+// A remembered session ends only then, or with Logout or RevokeUser; ask for the password again before changes such as a new email address.
+func (s *Sessions) Remember(ctx context.Context) error {
+	st, err := s.state(ctx)
+	if err != nil {
+		return err
+	}
+	if st.set == "" {
+		return errors.New("auth: Remember needs a session that Login started in this request")
+	}
+	expires := time.Now().Add(s.remember).UnixMilli()
+	if _, err := sessionRows.Query(s.db).Where("id", st.current).Update(ctx, map[string]any{"expires_at": expires}); err != nil {
+		return fmt.Errorf("auth: remember session: %w", err)
+	}
+	st.maxAge = int(s.remember / time.Second)
 	return nil
 }
 
@@ -234,11 +262,15 @@ func (s *Sessions) TakeFlash(ctx context.Context) (string, error) {
 // Prune deletes expired sessions; schedule it, such as daily.
 func (s *Sessions) Prune(ctx context.Context) error {
 	now := time.Now().UnixMilli()
-	if _, err := sessionRows.Query(s.db).WhereOp("last_seen_at", database.Le, now-s.idle.Milliseconds()).Delete(ctx); err != nil {
-		return fmt.Errorf("auth: prune sessions: %w", err)
-	}
-	if _, err := sessionRows.Query(s.db).WhereOp("created_at", database.Le, now-s.lifetime.Milliseconds()).Delete(ctx); err != nil {
-		return fmt.Errorf("auth: prune sessions: %w", err)
+	rows := sessionRows.Query(s.db)
+	for _, q := range []database.Query[sessionRow]{
+		rows.Where("expires_at", 0).WhereOp("last_seen_at", database.Le, now-s.idle.Milliseconds()),
+		rows.Where("expires_at", 0).WhereOp("created_at", database.Le, now-s.lifetime.Milliseconds()),
+		rows.WhereOp("expires_at", database.Gt, 0).WhereOp("expires_at", database.Le, now),
+	} {
+		if _, err := q.Delete(ctx); err != nil {
+			return fmt.Errorf("auth: prune sessions: %w", err)
+		}
 	}
 	return nil
 }
@@ -267,7 +299,7 @@ func (w *cookieWriter) apply(status int) {
 	var cookies []*http.Cookie
 	switch {
 	case st.set != "" && ok:
-		cookies = append(cookies, st.s.newCookie(st.s.cookie, st.set, 0))
+		cookies = append(cookies, st.s.newCookie(st.s.cookie, st.set, st.maxAge))
 	case st.clear:
 		cookies = append(cookies, st.s.newCookie(st.s.cookie, "", -1))
 	}

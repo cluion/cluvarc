@@ -43,6 +43,11 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 			if err := a.sessions.Login(r.Context(), r.URL.Query().Get("user"), r.URL.Query()["role"]...); err != nil {
 				return err
 			}
+			if r.URL.Query().Has("remember") {
+				if err := a.sessions.Remember(r.Context()); err != nil {
+					return err
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		})
@@ -54,6 +59,7 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 			return nil
 		})
 		r.Get("/public", func(w http.ResponseWriter, _ *http.Request) error { return nil })
+		r.Post("/remember", func(w http.ResponseWriter, r *http.Request) error { return a.sessions.Remember(r.Context()) })
 		r.Post("/login-stream", func(w http.ResponseWriter, r *http.Request) error {
 			if err := a.sessions.Login(r.Context(), "9"); err != nil {
 				return err
@@ -241,6 +247,71 @@ func TestSessionsExpire(t *testing.T) {
 			t.Fatalf("sessions left after Prune = %d, %v; want only the live one", left, err)
 		}
 	}, auth.IdleTimeout(2*time.Hour), auth.Lifetime(24*time.Hour))
+}
+
+func TestRememberedSessions(t *testing.T) {
+	run(t, func(t *testing.T, a app) {
+		kept := a.login(t, "1&remember", nil)
+		if kept.MaxAge != 30*24*3600 || !kept.Secure || !kept.HttpOnly {
+			t.Fatalf("cookie = %+v; want a secure cookie kept for 30 days", kept)
+		}
+		ended := a.login(t, "2&remember", nil)
+		idle := a.login(t, "3", nil)
+		live := a.login(t, "4", nil)
+		hour := time.Hour.Milliseconds()
+		now := time.Now().UnixMilli()
+		// Away for longer than the idle timeout and the lifetime, which a remembered session outlasts.
+		dbtest.Exec(t, a.db, "UPDATE cluvarc_sessions SET last_seen_at = "+itoa(now-3*hour)+", created_at = "+itoa(now-25*hour)+" WHERE user_id IN ('1', '2', '3')")
+		dbtest.Exec(t, a.db, "UPDATE cluvarc_sessions SET expires_at = "+itoa(now-1)+" WHERE user_id = '2'")
+		for _, c := range []struct {
+			name   string
+			cookie *http.Cookie
+			want   int
+		}{{"remembered", kept, 200}, {"remembered past its end", ended, 401}, {"idle", idle, 401}, {"live", live, 200}} {
+			if code, _ := a.whoAmI(c.cookie, ""); code != c.want {
+				t.Errorf("%s session = %d, want %d", c.name, code, c.want)
+			}
+		}
+		// The requests above recorded activity, so make the remembered session look long idle again.
+		dbtest.Exec(t, a.db, "UPDATE cluvarc_sessions SET last_seen_at = "+itoa(now-3*hour)+" WHERE user_id = '1'")
+		if err := a.sessions.Prune(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		rows, err := a.db.Query("SELECT user_id FROM cluvarc_sessions ORDER BY user_id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			left = append(left, id)
+		}
+		if strings.Join(left, ",") != "1,4" {
+			t.Fatalf("sessions left after Prune = %v; want the remembered and the live one", left)
+		}
+
+		// Remember keeps only a session the request just started.
+		if rec := a.call(http.MethodPost, "/remember", live, ""); rec.Code != 500 || len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("Remember without Login = %d with cookies %v; want 500 and no cookie", rec.Code, rec.Result().Cookies())
+		}
+	}, auth.IdleTimeout(2*time.Hour), auth.Lifetime(24*time.Hour))
+}
+
+func TestRememberFor(t *testing.T) {
+	run(t, func(t *testing.T, a app) {
+		before := time.Now().Add(time.Hour).UnixMilli()
+		if c := a.login(t, "1&remember", nil); c.MaxAge != 3600 {
+			t.Fatalf("cookie Max-Age = %d, want 3600", c.MaxAge)
+		}
+		var expires int64
+		if err := a.db.QueryRow("SELECT expires_at FROM cluvarc_sessions").Scan(&expires); err != nil || expires < before || expires > time.Now().Add(time.Hour).UnixMilli() {
+			t.Fatalf("expires_at = %d, %v; want an hour from sign-in", expires, err)
+		}
+	}, auth.RememberFor(time.Hour))
 }
 
 func TestShortIdleTimeoutStillRecordsActivity(t *testing.T) {
@@ -531,7 +602,7 @@ func TestAuthorize(t *testing.T) {
 }
 
 func TestNewSessionsRejectsBadDurations(t *testing.T) {
-	for _, opt := range []auth.SessionOption{auth.IdleTimeout(0), auth.Lifetime(-time.Second)} {
+	for _, opt := range []auth.SessionOption{auth.IdleTimeout(0), auth.Lifetime(-time.Second), auth.RememberFor(0)} {
 		func() {
 			defer func() {
 				if recover() == nil {

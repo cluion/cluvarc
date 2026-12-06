@@ -251,6 +251,11 @@ router.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
 	if err := sessions.Login(r.Context(), userID); err != nil {
 		return err
 	}
+	if in.Remember { // a "remember me" checkbox
+		if err := sessions.Remember(r.Context()); err != nil {
+			return err
+		}
+	}
 	http.Redirect(w, r, auth.ReturnTo(r, "/notes"), http.StatusSeeOther)
 	return nil
 })
@@ -259,6 +264,7 @@ router.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
 - `GET /notes?page=2` without a session redirects to `/login?next=%2Fnotes%3Fpage%3D2`. Leave out the sign-in form's `action`, so it posts to that same URL and `ReturnTo` finds the page to go back to.
 - `ReturnTo` takes only paths on this site, so a crafted sign-in link cannot send the user to another site afterwards.
 - Keep API routes behind `auth.Required`: a script's `fetch` follows a redirect and gets the sign-in page instead of a 401.
+- A session ends after 2 hours without requests or 24 hours after sign-in, and its cookie when the browser closes. `Remember` keeps it for 30 days instead, set with `auth.RememberFor`, however long the user is away and across browser restarts.
 
 A message for the page after a redirect, such as "Note saved.", is a flash message:
 

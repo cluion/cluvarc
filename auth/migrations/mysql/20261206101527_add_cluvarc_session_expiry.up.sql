@@ -1,0 +1,1 @@
+ALTER TABLE cluvarc_sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0;
