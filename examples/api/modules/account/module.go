@@ -28,11 +28,12 @@ type Module struct {
 	users    Credentials
 	sessions *auth.Sessions
 	tokens   *auth.Tokens
+	throttle *auth.Throttle
 }
 
 // New creates the account module.
-func New(users Credentials, sessions *auth.Sessions, tokens *auth.Tokens) *Module {
-	return &Module{users: users, sessions: sessions, tokens: tokens}
+func New(users Credentials, sessions *auth.Sessions, tokens *auth.Tokens, throttle *auth.Throttle) *Module {
+	return &Module{users: users, sessions: sessions, tokens: tokens, throttle: throttle}
 }
 
 func (m *Module) ID() cluvarc.ModuleID { return "account" }
@@ -70,7 +71,12 @@ func (in loginRequest) Validate() error {
 }
 
 func (m *Module) login(ctx context.Context, in loginRequest) (struct{}, error) {
-	id, ok, err := m.users.Authenticate(ctx, in.Email, in.Password)
+	var id int64
+	// Guesses at one account count however many addresses they come from.
+	ok, err := m.throttle.Attempt(ctx, in.Email, func() (ok bool, err error) {
+		id, ok, err = m.users.Authenticate(ctx, in.Email, in.Password)
+		return ok, err
+	})
 	if err != nil {
 		return struct{}{}, err
 	}

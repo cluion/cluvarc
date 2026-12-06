@@ -73,7 +73,11 @@ func TestAPI(t *testing.T) {
 
 	// Wrong credentials get the same answer whether or not the email exists.
 	anon.expect("POST", "/session", `{"email":"ada@example.com","password":"wrong-password"}`, 401, `"detail":"invalid email or password"`)
-	anon.expect("POST", "/session", `{"email":"nobody@example.com","password":"ada-secret-1"}`, 401, `"detail":"invalid email or password"`)
+	// Unknown accounts answer as known ones do, and five wrong guesses at one stop the next.
+	for range 5 {
+		anon.expect("POST", "/session", `{"email":"nobody@example.com","password":"ada-secret-1"}`, 401, `"detail":"invalid email or password"`)
+	}
+	anon.expect("POST", "/session", `{"email":"NOBODY@example.com","password":"ada-secret-1"}`, 429, `"detail":"too many sign-in attempts, try again later"`)
 	ada.login("ada@example.com", "ada-secret-1")
 	grace.login("grace@example.com", "grace-secret-1")
 	if c := ada.cookie; !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
@@ -193,11 +197,11 @@ func TestMigrationsAreReproducible(t *testing.T) {
 	rollbacks := []struct {
 		module cluvarc.ModuleID
 		steps  int
-	}{{"order", 1}, {"user", 2}, {"framework.auth", 1}, {"framework.queue", 1}}
+	}{{"order", 1}, {"user", 2}, {"framework.auth", 2}, {"framework.queue", 1}}
 	for range 2 {
 		done, err := a.Migrator.Up(ctx)
-		if err != nil || len(done) != 5 {
-			t.Fatalf("Up = %v, %v; want all five migrations applied", done, err)
+		if err != nil || len(done) != 6 {
+			t.Fatalf("Up = %v, %v; want all six migrations applied", done, err)
 		}
 		for _, r := range rollbacks {
 			if _, err := a.Migrator.Rollback(ctx, r.module, r.steps); err != nil {

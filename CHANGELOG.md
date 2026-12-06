@@ -20,7 +20,7 @@ The first public preview.
 - Per-module SQL migrations with checksums, status and rollback.
 - Typed events; a database-backed queue with retries, backoff, job details in the handler's context (`WithJob` sets them in tests) and commands to inspect, retry and delete jobs; and a scheduler with cron, daily and fixed-interval schedules, whose replicas can share the tasks through the database so each time runs once.
 - An in-memory cache with `Remember`, and a local file store confined to one directory.
-- Authentication: database sessions, API tokens, typed authorization policies and Argon2id password hashing.
+- Authentication: database sessions, API tokens, typed authorization policies, Argon2id password hashing and a per-account limit on sign-in attempts shared through the database.
 - `log/slog` loggers with request IDs and redaction of sensitive fields.
 - App commands: `serve`, `migrate`, `route list`, and `queue` and `schedule` commands an app can add.
 - The `cluvarc` tool: `new`, `make`, `dev`, `test`, `build`, and `module list`, `check` and `graph` to enforce module boundaries.

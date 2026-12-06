@@ -18,13 +18,13 @@ import (
 	"go.cluion.com/cluvarc/web"
 )
 
-// ModuleID is the migration module of the session and token tables.
+// ModuleID is the migration module of the session, token and sign-in attempt tables.
 const ModuleID cluvarc.ModuleID = "framework.auth"
 
 //go:embed migrations
 var migrations embed.FS
 
-// Migrations returns the migration that creates cluvarc_sessions and cluvarc_tokens for the dialect.
+// Migrations returns the migrations that create cluvarc_sessions, cluvarc_tokens and cluvarc_auth_attempts for the dialect.
 func Migrations(d *database.Dialect) migration.Source {
 	return migration.Source{Module: ModuleID, FS: migrations, Dir: "migrations/" + d.Name()}
 }

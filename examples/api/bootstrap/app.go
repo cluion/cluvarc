@@ -106,7 +106,7 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	bus := events.NewBus()
 	home := app.New(db, log)
 	users := user.New(db, bus, disk, log)
-	accounts := account.New(users, sessions, tokens)
+	accounts := account.New(users, sessions, tokens, auth.NewThrottle(db))
 	orders := order.New(db, users)
 
 	events.Listen(bus, home.UserCreated)

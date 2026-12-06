@@ -28,7 +28,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - `Static` sets no `Cache-Control`, so a browser may reuse an old `index.html` for a while after a release; set the header in a middleware or in the route that serves the page.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
-  With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped; behind a reverse proxy, set `TrustedProxies`, or every client shares the proxy's count.
+  With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped, so add `auth.Throttle`; behind a reverse proxy, set `TrustedProxies`, or every client shares the proxy's count.
 - `TrustedProxies` reads `X-Forwarded-For` only, not the `Forwarded` header of RFC 7239, and keeps no other forwarded details, such as the original scheme.
 - No HSTS or Content-Security-Policy header is set by default; add them in a middleware when you serve HTML over HTTPS.
 
@@ -65,7 +65,8 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 ## Authentication
 
-- There is no account lockout, and no long-lived "remember me" session; sessions do not record the IP address or user agent.
+- `auth.Throttle` counts sign-in attempts per account, so anyone who knows an account's email can keep its owner out by guessing wrong until the window ends. Its 429 response has no `Retry-After` header.
+- There is no long-lived "remember me" session; sessions do not record the IP address or user agent.
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
 
 ## Command-line tool
