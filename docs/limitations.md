@@ -34,13 +34,16 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 ## Database
 
-- `Table` supports one primary key, and has no joins, upserts, `FOR UPDATE` or aggregates other than `Count`.
-  Write such queries with `DB`'s `ExecContext` and `QueryContext` and parameters, which take part in a transaction too.
-- `Insert` writes every mapped column, so a column default such as `DEFAULT now()` never applies; set the value in Go.
-- `Update` sets values only, not expressions such as `stock = stock + 1`, and `Where` methods take column names only, not expressions such as `lower(name)`. There is no `ILIKE`.
+- `Table` supports a primary key of one column, and has no joins or aggregates other than `Count`; `Upsert` also takes the columns of another unique key, such as a composite primary key.
+  Write other queries with `DB`'s `ExecContext` and `QueryContext` and parameters, which take part in a transaction too.
+- A column tagged `default` gets the database default only when its field is zero, so a zero value such as `false` cannot be inserted into it; use a pointer field when the zero value matters.
+- On MySQL, `Upsert` updates the row on a duplicate of any unique key, not only of the keys it is given.
+- `Update` sets values, or adds to them with `Add`; other expressions, such as `now()`, and expressions in `Where` methods, such as `price * qty > ?`, need SQL.
+- `LIKE` and `ILike` patterns are not escaped, so a `%` or `_` in user input matches any text.
+- `ForUpdate` does nothing on SQLite, which has no row locks; see `_txlock` below.
 - Embedded structs are mapped only when embedded by value; `db` fields of an embedded pointer are ignored.
 - Quoted identifiers keep their case, so names must match the schema exactly. Lower case everywhere avoids differences between PostgreSQL and the others.
-- Text comparison follows the column collation: MySQL ignores case for `=` and `LIKE` by default, PostgreSQL does not, and SQLite's `LIKE` ignores ASCII case only.
+- Text comparison follows the column collation: MySQL ignores case for `=` and `LIKE` by default, PostgreSQL does not, and SQLite's `LIKE` ignores ASCII case only. `IEq` and `ILike` ignore case on all three, but SQLite folds ASCII letters only.
 - SQLite transactions are `DEFERRED` unless the DSN sets `_txlock=immediate`, as the project template does: a deferred one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
 - `IsUniqueViolation`, `IsForeignKeyViolation` and `IsRetryable` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only, and the first two do not say which constraint failed.
 - SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. Store UTC times, and add `_time_format=sqlite` to the DSN when SQL needs to work with them.

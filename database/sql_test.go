@@ -93,6 +93,12 @@ func TestTableErrors(t *testing.T) {
 	type untagged struct {
 		ID int64
 	}
+	type defaultKey struct {
+		ID int64 `db:"id,pk,default"`
+	}
+	type defaultWithoutKey struct {
+		Status string `db:"status,default"`
+	}
 	tests := []struct {
 		name string
 		new  func() error
@@ -105,6 +111,8 @@ func TestTableErrors(t *testing.T) {
 		{"unknown option", func() error { _, err := newTable[badOption]("t"); return err }, "unknown db tag option"},
 		{"duplicate column", func() error { _, err := newTable[duplicate]("t"); return err }, `"created_at" is mapped twice`},
 		{"two primary keys", func() error { _, err := newTable[twoKeys]("t"); return err }, "only one field"},
+		{"default primary key", func() error { _, err := newTable[defaultKey]("t"); return err }, "unknown db tag option"},
+		{"default without a key", func() error { _, err := newTable[defaultWithoutKey]("t"); return err }, "default columns but no primary key"},
 		{"injected table name", func() error { _, err := newTable[user]("users; DROP TABLE users"); return err }, "invalid table name"},
 		{"three-part table name", func() error { _, err := newTable[user]("a.b.c"); return err }, "invalid table name"},
 		{"empty table name", func() error { _, err := newTable[user](""); return err }, "invalid table name"},
@@ -186,6 +194,20 @@ func TestConditionSQL(t *testing.T) {
 	}
 }
 
+func TestLockAndFoldSQL(t *testing.T) {
+	want := map[*Dialect]string{
+		Postgres: ` WHERE LOWER("email") = LOWER($1) AND LOWER("email") LIKE LOWER($2) LIMIT 1 FOR UPDATE`,
+		MySQL:    " WHERE LOWER(`email`) = LOWER(?) AND LOWER(`email`) LIKE LOWER(?) LIMIT 1 FOR UPDATE",
+		SQLite:   ` WHERE LOWER("email") = LOWER(?) AND LOWER("email") LIKE LOWER(?) LIMIT 1`,
+	}
+	for d, suffix := range want {
+		got, args, err := users.Query(&recorder{d: d}).WhereOp("email", IEq, "A@x").WhereOp("email", ILike, "%@X%").ForUpdate().Limit(1).selectSQL()
+		if err != nil || !strings.HasSuffix(got, suffix) || !slices.Equal(args, []any{"A@x", "%@X%"}) {
+			t.Errorf("%s: sql = %s %v, err = %v; want suffix %s", d.Name(), got, args, err, suffix)
+		}
+	}
+}
+
 func TestSchemaQualifiedTable(t *testing.T) {
 	got, _, err := MustTable[user]("app.users").Query(&recorder{d: MySQL}).aggregateSQL("SELECT COUNT(*) FROM ", "")
 	if want := "SELECT COUNT(*) FROM `app`.`users`"; err != nil || got != want {
@@ -201,6 +223,12 @@ func TestWriteSQL(t *testing.T) {
 	}
 	if want := `UPDATE "users" SET "age" = $1, "email" = $2 WHERE "id" = $3`; r.query != want || !slices.Equal(r.args, []any{3, "x", 7}) {
 		t.Fatalf("update sql = %s %v, want %s [3 x 7]", r.query, r.args, want)
+	}
+	if _, err := users.Query(r).Where("id", 7).Update(ctx, map[string]any{"age": Add(-2)}); !errors.Is(err, errRecorded) {
+		t.Fatal(err)
+	}
+	if want := `UPDATE "users" SET "age" = "age" + $1 WHERE "id" = $2`; r.query != want || !slices.Equal(r.args, []any{-2, 7}) {
+		t.Fatalf("update sql = %s %v, want %s [-2 7]", r.query, r.args, want)
 	}
 	if _, err := users.Query(r).WhereOp("age", Lt, 18).Delete(ctx); !errors.Is(err, errRecorded) {
 		t.Fatal(err)
@@ -235,6 +263,44 @@ func TestInsertSQL(t *testing.T) {
 	}
 	if want := "INSERT INTO `counters` () VALUES ()"; r.query != want {
 		t.Fatalf("sql = %s, want %s", r.query, want)
+	}
+}
+
+func TestUpsertSQL(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		d    *Dialect
+		v    user
+		keys []string
+		want string
+	}{
+		{Postgres, user{ID: 9}, nil, `INSERT INTO "users" ("id", "email", "age", "deleted_at", "created_at") VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("id") DO UPDATE SET "email" = EXCLUDED."email", "age" = EXCLUDED."age", "deleted_at" = EXCLUDED."deleted_at", "created_at" = EXCLUDED."created_at"`},
+		// MySQL has no RETURNING, so a generated key comes from LAST_INSERT_ID, which the update sets to the existing row's key.
+		{MySQL, user{}, []string{"email"}, "INSERT INTO `users` (`email`, `age`, `deleted_at`, `created_at`) VALUES (?, ?, ?, ?) AS new ON DUPLICATE KEY UPDATE `age` = new.`age`, `deleted_at` = new.`deleted_at`, `created_at` = new.`created_at`, `id` = LAST_INSERT_ID(`id`)"},
+	}
+	for _, tt := range tests {
+		r := &recorder{d: tt.d}
+		if err := users.Upsert(ctx, r, &tt.v, tt.keys...); !errors.Is(err, errRecorded) {
+			t.Fatal(err)
+		}
+		if r.query != tt.want {
+			t.Errorf("%s: sql =\n%s\nwant\n%s", tt.d.Name(), r.query, tt.want)
+		}
+	}
+	type line struct {
+		Cart int64 `db:"cart"`
+		Item int64 `db:"item"`
+	}
+	// With no other column to set, the update keeps a key, so the statement still reports the row.
+	r := &recorder{d: SQLite}
+	if err := MustTable[line]("lines").Upsert(ctx, r, &line{1, 2}, "cart", "item"); !errors.Is(err, errRecorded) {
+		t.Fatal(err)
+	}
+	if want := `INSERT INTO "lines" ("cart", "item") VALUES (?, ?) ON CONFLICT ("cart", "item") DO UPDATE SET "cart" = "cart"`; r.query != want {
+		t.Errorf("sql =\n%s\nwant\n%s", r.query, want)
+	}
+	if err := MustTable[line]("lines").Upsert(ctx, r, &line{}); err == nil || !strings.Contains(err.Error(), "no primary key") {
+		t.Errorf("upsert without keys on a table without a primary key = %v", err)
 	}
 }
 
@@ -285,11 +351,15 @@ func TestBuilderErrors(t *testing.T) {
 		{"delete with limit", func() error { _, err := q.Where("id", 1).Limit(1).Delete(ctx); return err }(), "do not accept Limit"},
 		{"update unknown column", func() error { _, err := q.Where("id", 1).Update(ctx, map[string]any{"role": "admin"}); return err }(), `unknown column "role"`},
 		{"update nothing", func() error { _, err := q.Where("id", 1).Update(ctx, nil); return err }(), "no columns to set"},
-		{"count with order", func() error { _, err := q.OrderBy("id", Asc).Count(ctx); return err }(), "do not accept Limit, Offset or OrderBy"},
+		{"count with order", func() error { _, err := q.OrderBy("id", Asc).Count(ctx); return err }(), "do not accept Limit, Offset, OrderBy or ForUpdate"},
 		{"exists with builder error", func() error { _, err := q.Where("nope", 1).Exists(ctx); return err }(), "unknown column"},
 		{"find with wrong key type", func() error { _, err := users.Find(ctx, r, "1"); return err }(), "primary key must be int64, got string"},
 		{"delete with nil key", users.Delete(ctx, r, nil), "primary key must be int64"},
 		{"insert nil", users.Insert(ctx, r, nil), "insert nil value"},
+		{"delete with lock", func() error { _, err := q.Where("id", 1).ForUpdate().Delete(ctx); return err }(), "ForUpdate"},
+		{"fold a number", run(q.WhereOp("age", IEq, 18)), "IEQ needs a string value"},
+		{"upsert unknown key", users.Upsert(ctx, r, &user{}, "nope"), `unknown column "nope"`},
+		{"upsert nil", users.Upsert(ctx, r, nil), "upsert nil value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

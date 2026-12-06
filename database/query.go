@@ -20,17 +20,21 @@ const (
 
 // Op is a comparison operator for WhereOp.
 // Text comparison follows the column collation, which differs by database: MySQL ignores case for = and LIKE by default, PostgreSQL does not, and SQLite's LIKE ignores ASCII case only.
+// IEq and ILike ignore case on every database by comparing LOWER(column) with LOWER(value), for string values only.
+// SQLite's LOWER folds ASCII letters only, and an index on the column does not serve them; an index on LOWER(column) does.
 type Op string
 
 // Comparison operators.
 const (
-	Eq   Op = "="
-	Ne   Op = "<>"
-	Lt   Op = "<"
-	Le   Op = "<="
-	Gt   Op = ">"
-	Ge   Op = ">="
-	Like Op = "LIKE"
+	Eq    Op = "="
+	Ne    Op = "<>"
+	Lt    Op = "<"
+	Le    Op = "<="
+	Gt    Op = ">"
+	Ge    Op = ">="
+	Like  Op = "LIKE"
+	IEq   Op = "IEQ"
+	ILike Op = "ILIKE"
 )
 
 const (
@@ -50,17 +54,29 @@ type ordering struct {
 	dir    Direction
 }
 
+// Addition adds to a column's value in Query.Update; Add makes one.
+type Addition struct{ n any }
+
+type number interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64
+}
+
+// Add adds n to a column in Query.Update, such as map[string]any{"stock": database.Add(-qty)}.
+// The database adds it to the row's value as it updates the row, so concurrent updates are not lost.
+func Add[N number](n N) Addition { return Addition{n: n} }
+
 // Query builds and runs a query on a table.
 // It is immutable: every method returns a new Query, so a partly built query can be reused safely.
 // A builder error, such as an unknown column, is returned when the query runs.
 type Query[T any] struct {
-	table  *Table[T]
-	exec   Executor
-	conds  []condition
-	orders []ordering
-	limit  int
-	offset int
-	err    error
+	table     *Table[T]
+	exec      Executor
+	conds     []condition
+	orders    []ordering
+	limit     int
+	offset    int
+	forUpdate bool
+	err       error
 }
 
 // Where adds the condition column = value.
@@ -71,12 +87,14 @@ func (q Query[T]) Where(column string, value any) Query[T] {
 // WhereOp adds the condition column op value, such as WhereOp("age", database.Ge, 18).
 func (q Query[T]) WhereOp(column string, op Op, value any) Query[T] {
 	switch {
-	case !slices.Contains([]Op{Eq, Ne, Lt, Le, Gt, Ge, Like}, op):
+	case !slices.Contains([]Op{Eq, Ne, Lt, Le, Gt, Ge, Like, IEq, ILike}, op):
 		return q.fail(fmt.Errorf("unknown operator %q", op))
 	case isNil(value):
 		return q.fail(fmt.Errorf("nil value for %q; use WhereNull or WhereNotNull", column))
 	case isList(value):
 		return q.fail(fmt.Errorf("list value for %q; use WhereIn", column))
+	case (op == IEq || op == ILike) && reflect.TypeOf(value).Kind() != reflect.String:
+		return q.fail(fmt.Errorf("%s needs a string value for %q, got %T", op, column, value))
 	}
 	return q.add(condition{column: column, op: string(op), args: []any{value}})
 }
@@ -105,6 +123,13 @@ func (q Query[T]) OrderBy(column string, dir Direction) Query[T] {
 		return q.fail(fmt.Errorf("unknown direction %d", dir))
 	}
 	q.orders = append(slices.Clip(q.orders), ordering{column: column, dir: dir})
+	return q
+}
+
+// ForUpdate locks the rows that All or First read until the transaction ends, so other transactions that lock or change them wait; use it inside a Transaction.
+// SQLite has no row locks and leaves it out; with _txlock=immediate, as the project template sets, a transaction holds the database's write lock from its start.
+func (q Query[T]) ForUpdate() Query[T] {
+	q.forUpdate = true
 	return q
 }
 
@@ -246,6 +271,7 @@ func (q Query[T]) Exists(ctx context.Context) (bool, error) {
 }
 
 // Update sets the given columns on every matching row and returns how many rows the database reports as affected.
+// A value made by Add adds to the column instead of replacing it.
 // It needs at least one condition.
 // On MySQL, rows whose values do not change are not counted.
 func (q Query[T]) Update(ctx context.Context, set map[string]any) (int64, error) {
@@ -275,8 +301,15 @@ func (q Query[T]) Update(ctx context.Context, set map[string]any) (int64, error)
 			b.WriteString(", ")
 		}
 		d.quoteTo(&b, name)
-		args = append(args, set[name])
-		b.WriteString(" = " + d.Placeholder(len(args)))
+		b.WriteString(" = ")
+		v := set[name]
+		if a, ok := v.(Addition); ok {
+			d.quoteTo(&b, name)
+			b.WriteString(" + ")
+			v = a.n
+		}
+		args = append(args, v)
+		b.WriteString(d.Placeholder(len(args)))
 	}
 	args = q.whereSQL(&b, d, args)
 	return q.exec2(ctx, "update", b.String(), args)
@@ -313,8 +346,8 @@ func (q Query[T]) checkWrite() error {
 		return q.err
 	case len(q.conds) == 0:
 		return q.table.errorf("%w", errNoConditions)
-	case q.limit >= 0 || q.offset >= 0 || len(q.orders) > 0:
-		return q.table.errorf("Update and Delete do not accept Limit, Offset or OrderBy")
+	case q.limit >= 0 || q.offset >= 0 || len(q.orders) > 0 || q.forUpdate:
+		return q.table.errorf("Update and Delete do not accept Limit, Offset, OrderBy or ForUpdate")
 	}
 	return nil
 }
@@ -358,6 +391,9 @@ func (q Query[T]) selectSQL() (string, []any, error) {
 	if q.offset >= 0 {
 		fmt.Fprintf(&b, " OFFSET %d", q.offset)
 	}
+	if q.forUpdate && d != SQLite {
+		b.WriteString(" FOR UPDATE")
+	}
 	return b.String(), args, nil
 }
 
@@ -365,8 +401,8 @@ func (q Query[T]) aggregateSQL(prefix, suffix string) (string, []any, error) {
 	if q.err != nil {
 		return "", nil, q.err
 	}
-	if q.limit >= 0 || q.offset >= 0 || len(q.orders) > 0 {
-		return "", nil, q.table.errorf("Count and Exists do not accept Limit, Offset or OrderBy")
+	if q.limit >= 0 || q.offset >= 0 || len(q.orders) > 0 || q.forUpdate {
+		return "", nil, q.table.errorf("Count and Exists do not accept Limit, Offset, OrderBy or ForUpdate")
 	}
 	d := q.exec.Dialect()
 	var b strings.Builder
@@ -387,6 +423,17 @@ func (q Query[T]) whereSQL(b *strings.Builder, d *Dialect, args []any) []any {
 		}
 		if c.op == opIn && len(c.args) == 0 {
 			b.WriteString("1 = 0")
+			continue
+		}
+		if c.op == string(IEq) || c.op == string(ILike) {
+			op := " = "
+			if c.op == string(ILike) {
+				op = " LIKE "
+			}
+			b.WriteString("LOWER(")
+			d.quoteTo(b, c.column)
+			args = append(args, c.args[0])
+			b.WriteString(")" + op + "LOWER(" + d.Placeholder(len(args)) + ")")
 			continue
 		}
 		d.quoteTo(b, c.column)
