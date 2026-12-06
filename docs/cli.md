@@ -103,7 +103,7 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `queue failed [n]` | Lists the last `n` failed jobs, 20 by default, with the first line of each error and without their payloads. |
 | `queue show <id>` | Shows one job with its payload and full error. |
 | `queue retry <id>` | Runs a failed job again with a fresh set of attempts. |
-| `queue forget <id>` | Deletes a failed job. |
+| `queue forget <id>` | Deletes a failed or pending job. |
 | `queue flush` | Deletes every failed job. |
 | `schedule run` | Runs only the scheduler. |
 | `schedule list` | Lists the tasks with their schedules and next run, in the scheduler's time zone. |

@@ -171,7 +171,7 @@ func Queue(db database.Executor) Command {
 			{"stats", "count jobs by name and status, with how long the oldest ready job has waited"},
 			{"show <id>", "show one job with its payload and full error"},
 			{"retry <id>", "run a failed job again with a fresh set of attempts"},
-			{"forget <id>", "delete a failed job"},
+			{"forget <id>", "delete a failed or pending job"},
 			{"flush", "delete every failed job"},
 		},
 		Run: func(ctx context.Context, args []string, out io.Writer) error {
@@ -197,6 +197,7 @@ func Queue(db database.Executor) Command {
 				if err != nil || id < 1 {
 					return fmt.Errorf("%w: job id must be a positive number, got %q", ErrUsage, rest[0])
 				}
+				missing := "no failed job"
 				switch sub {
 				case "show":
 					return show(ctx, db, id, out)
@@ -204,9 +205,10 @@ func Queue(db database.Executor) Command {
 					err = queue.Retry(ctx, db, id)
 				default:
 					err = queue.Forget(ctx, db, id)
+					missing = "no failed or pending job"
 				}
 				if errors.Is(err, sql.ErrNoRows) {
-					return fmt.Errorf("no failed job %d", id)
+					return fmt.Errorf("%s %d", missing, id)
 				}
 				if err != nil {
 					return err

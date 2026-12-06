@@ -61,7 +61,7 @@ func init() {
 		{"queue failed", "[n]", "list failed jobs, if the app offers it", forward("queue failed"), "app"},
 		{"queue show", "<id>", "show a job with its payload and error, if the app offers it", forward("queue show"), "app"},
 		{"queue retry", "<id>", "run a failed job again, if the app offers it", forward("queue retry"), "app"},
-		{"queue forget", "<id>", "delete a failed job, if the app offers it", forward("queue forget"), "app"},
+		{"queue forget", "<id>", "delete a failed or pending job, if the app offers it", forward("queue forget"), "app"},
 		{"queue flush", "", "delete every failed job, if the app offers it", forward("queue flush"), "app"},
 		{"schedule run", "", "run scheduled tasks only, if the app offers it", forward("schedule run"), "app"},
 		{"schedule list", "", "list scheduled tasks and their next run, if the app offers it", forward("schedule list"), "app"},

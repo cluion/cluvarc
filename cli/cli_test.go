@@ -208,8 +208,19 @@ goroutine 7', 1, 1)`); err != nil {
 	if out, err := run("forget", "2"); out != "job 2 deleted\n" || err != nil {
 		t.Errorf("queue forget 2 = %q, %v", out, err)
 	}
-	if _, err := run("forget", "1"); err == nil || err.Error() != "no failed job 1" {
-		t.Errorf("forgetting a job that has not failed = %v, want no failed job 1", err)
+	// A pending job, such as one that no worker handles, can be deleted too, but not a running one.
+	if out, err := run("forget", "1"); out != "job 1 deleted\n" || err != nil {
+		t.Errorf("queue forget 1 of a pending job = %q, %v", out, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO cluvarc_jobs (job, payload, status, attempts, available_at, reserved_until, last_error, failed_at, created_at)
+		VALUES ('mail.welcome', '{}', 'running', 1, 0, 4102444800000, '', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("forget", "4"); err == nil || err.Error() != "no failed or pending job 4" {
+		t.Errorf("forgetting a running job = %v, want no failed or pending job 4", err)
+	}
+	if _, err := run("retry", "4"); err == nil || err.Error() != "no failed job 4" {
+		t.Errorf("retrying a running job = %v, want no failed job 4", err)
 	}
 	if _, err := run("show", "99"); err == nil || err.Error() != "no job 99" {
 		t.Errorf("queue show 99 = %v, want no job 99", err)

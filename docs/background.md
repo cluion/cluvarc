@@ -118,10 +118,10 @@ On SIGINT or SIGTERM, the worker takes no new jobs and cancels the context of th
 | `queue failed [n]` | The last failed jobs, with the first line of each error. |
 | `queue show <id>` | One job with its payload and full error. |
 | `queue retry <id>` | Runs a failed job again with fresh attempts. |
-| `queue forget <id>` | Deletes a failed job. |
+| `queue forget <id>` | Deletes a failed or pending job. |
 | `queue flush` | Deletes every failed job. |
 
-A job that stays pending long after it became available may have a name no worker handles, such as after a job was renamed; `queue stats` shows it as a long wait.
+A job that stays pending long after it became available may have a name no worker handles, such as after a job was renamed; `queue stats` shows it as a long wait, and `queue forget <id>` deletes it.
 The same functions exist in Go: `queue.Queued`, `queue.Stats`, `queue.Failed`, `queue.Get`, `queue.Retry`, `queue.Forget` and `queue.Flush`.
 
 ## Scheduled tasks

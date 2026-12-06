@@ -273,14 +273,15 @@ func Get(ctx context.Context, q database.Executor, id int64) (StoredJob, error) 
 	return stored(r), nil
 }
 
-// Forget deletes a failed job, or returns an error matching sql.ErrNoRows.
+// Forget deletes a failed or pending job, such as one whose name no worker handles, or returns an error matching sql.ErrNoRows.
+// A running job is not deleted, since its worker would record its outcome.
 func Forget(ctx context.Context, q database.Executor, id int64) error {
-	n, err := jobs.Query(q).Where("id", id).Where("status", statusFailed).Delete(ctx)
+	n, err := jobs.Query(q).Where("id", id).WhereIn("status", statusFailed, statusPending).Delete(ctx)
 	if err != nil {
 		return fmt.Errorf("queue: forget %d: %w", id, err)
 	}
 	if n == 0 {
-		return fmt.Errorf("queue: forget %d: no failed job with this id: %w", id, sql.ErrNoRows)
+		return fmt.Errorf("queue: forget %d: no failed or pending job with this id: %w", id, sql.ErrNoRows)
 	}
 	return nil
 }
