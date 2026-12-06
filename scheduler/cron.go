@@ -14,7 +14,9 @@ type schedule interface {
 
 type every time.Duration
 
-func (e every) next(after time.Time) time.Time { return after.Add(time.Duration(e)) }
+func (e every) next(after time.Time) time.Time {
+	return after.Truncate(time.Duration(e)).Add(time.Duration(e))
+}
 
 // cron is a parsed five-field expression; each field is a bit set of allowed values.
 type cron struct {

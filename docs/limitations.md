@@ -57,7 +57,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - With SQLite, workers taking jobs at the same time, including the slots of one worker with `Concurrency` above 1, wait for the database lock.
   Keep `_pragma=busy_timeout(5000)` in the DSN, as the project template does: without it they fail at once with `database is locked`, a worker can fail to start, and job outcomes can be lost until their reservation expires.
   Use PostgreSQL or MySQL for more than one worker process.
-- Every process that runs the scheduler runs every task; there is no lock across replicas, so run one scheduler process.
+- Without `scheduler.Shared`, every process that runs the scheduler runs every task. With it, a process that stops mid-run holds the task until its one-minute lease runs out, and a process that cannot reach the database to renew the lease may have another start the task while it still runs.
 - In a time zone with daylight saving, the scheduler follows the wall clock: a time skipped when clocks spring forward does not run that day, and a time repeated when clocks fall back runs twice.
 - `cache.Remember` does not merge concurrent misses, so the load function may run more than once for the same key.
 - Fields added with `logging.With` go into the group of a later `WithGroup`.

@@ -134,6 +134,17 @@ tasks.Every("cache.refresh", 5*time.Minute, cache.Refresh)
 
 Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone.
 
+Every process that runs the scheduler runs every task. When several replicas run it, `scheduler.Shared` lets them share the tasks through the database, so each time runs in one of them:
+
+```go
+tasks := scheduler.New(log, scheduler.In(taipei), scheduler.Shared(db))
+migrator, err := migration.New(db, scheduler.Migrations(db.Dialect()), queue.Migrations(db.Dialect()), users.Migrations())
+```
+
+- The replicas need the same tasks, schedules and time zone, and clocks kept in sync, such as by NTP.
+- While a run is going in one replica, the others skip the task's times, as one process does.
+- A run holds a one-minute lease, renewed while the task runs. If its process stops mid-run, another replica takes the task at its first time after the lease runs out; the times in between are skipped.
+
 The scheduler works as follows:
 
 - Cron and daily times use UTC unless `scheduler.In` sets a time zone.
@@ -141,9 +152,9 @@ The scheduler works as follows:
   - A field holds numbers, `*`, ranges such as `1-5`, lists such as `1,15` and steps such as `*/10`. Names such as `MON` and shorthands such as `@daily` are not supported.
   - In the day of week, both 0 and 7 mean Sunday.
   - When both day fields are restricted, a day that matches either one runs, as in Vixie cron.
+- `Every` runs at the multiples of its interval, so `time.Hour` runs on the hour, UTC; restarts do not move the times.
 - A run that would start while the task's previous run is still going is skipped with a warning.
 - Records logged with the task's `ctx` carry `task`.
-- Every process that runs the scheduler runs every task, so run one scheduler process however many replicas serve HTTP.
 - On shutdown, running tasks see their context canceled; that is logged at info level, not as a failure.
 
 ## Events

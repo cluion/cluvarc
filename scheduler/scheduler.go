@@ -1,5 +1,5 @@
 // Package scheduler runs tasks on cron expressions, daily times or fixed intervals.
-// Run one scheduler per schedule: several processes with the same tasks would each run them.
+// Several processes with the same tasks each run them, unless Shared lets them share the tasks through the database.
 package scheduler
 
 import (
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/logging"
 )
 
@@ -21,6 +22,7 @@ import (
 type Scheduler struct {
 	log   *slog.Logger
 	loc   *time.Location
+	db    *database.DB // set by Shared
 	tasks []*task
 	names map[string]bool
 	errs  []error
@@ -68,7 +70,8 @@ func (s *Scheduler) Daily(name, at string, fn func(context.Context) error) {
 	s.add(name, c, err, fn)
 }
 
-// Every runs fn every d, starting d after the scheduler starts.
+// Every runs fn every d, at the multiples of d since Go's zero time, so time.Hour runs on the hour, UTC.
+// The times stay the same across restarts and processes.
 func (s *Scheduler) Every(name string, d time.Duration, fn func(context.Context) error) {
 	var err error
 	if d <= 0 {
@@ -101,15 +104,18 @@ func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.
 }
 
 // ID returns "framework.scheduler", so an App can register only one Scheduler.
-func (s *Scheduler) ID() cluvarc.ModuleID { return "framework.scheduler" }
+func (s *Scheduler) ID() cluvarc.ModuleID { return moduleID }
 
-// Start reports every setup error before any task runs.
-func (s *Scheduler) Start(context.Context) error {
+// Start reports every setup error before any task runs; with Shared, it also adds the tasks to the database.
+func (s *Scheduler) Start(ctx context.Context) error {
 	if len(s.errs) > 0 {
 		return errors.Join(s.errs...)
 	}
 	if len(s.tasks) == 0 {
 		return errors.New("scheduler: no tasks; add them with Cron, Daily or Every")
+	}
+	if s.db != nil {
+		return s.register(ctx)
 	}
 	return nil
 }
@@ -150,7 +156,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			if due[i].After(now) {
 				continue
 			}
-			s.start(ctx, &running, t)
+			s.start(ctx, &running, t, due[i])
 			if due[i] = t.sched.next(due[i]); !due[i].After(now) {
 				due[i] = t.sched.next(now)
 			}
@@ -158,13 +164,27 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 }
 
-func (s *Scheduler) start(ctx context.Context, running *sync.WaitGroup, t *task) {
+func (s *Scheduler) start(ctx context.Context, running *sync.WaitGroup, t *task, due time.Time) {
 	if !t.running.CompareAndSwap(false, true) {
 		s.log.WarnContext(ctx, "scheduler: previous run is still going; skipping this one", "task", t.name)
 		return
 	}
 	running.Go(func() {
 		defer t.running.Store(false)
+		if s.db != nil {
+			// The claim runs here rather than in Run's loop, so a slow database delays no other task.
+			ok, err := s.claim(ctx, t, due.UnixMilli())
+			switch {
+			case err != nil && ctx.Err() == nil:
+				s.log.ErrorContext(ctx, "scheduler: cannot claim the run; skipping it", "task", t.name, "error", err)
+			case !ok:
+				s.log.DebugContext(ctx, "scheduler: another process has the run", "task", t.name)
+			}
+			if err != nil || !ok {
+				return
+			}
+			defer s.hold(ctx, t, due.UnixMilli())()
+		}
 		// Records the task logs with its ctx carry its name, as a job handler's carry the job's.
 		err := call(logging.With(ctx, slog.String("task", t.name)), t)
 		switch {

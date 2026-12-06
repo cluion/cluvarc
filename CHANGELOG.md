@@ -18,7 +18,7 @@ The first public preview.
 - Validation rules that compose and return field errors.
 - Database: connections for PostgreSQL, MySQL and SQLite, transactions carried in the context with savepoints for nesting, typed tables, a parameterized query builder, checks for unique and foreign key violations, transactions that retry after a deadlock, and `databasetest`, which gives each test an empty database of its own.
 - Per-module SQL migrations with checksums, status and rollback.
-- Typed events; a database-backed queue with retries, backoff, job details in the handler's context (`WithJob` sets them in tests) and commands to inspect, retry and delete jobs; and a scheduler with cron, daily and fixed-interval schedules.
+- Typed events; a database-backed queue with retries, backoff, job details in the handler's context (`WithJob` sets them in tests) and commands to inspect, retry and delete jobs; and a scheduler with cron, daily and fixed-interval schedules, whose replicas can share the tasks through the database so each time runs once.
 - An in-memory cache with `Remember`, and a local file store confined to one directory.
 - Authentication: database sessions, API tokens, typed authorization policies and Argon2id password hashing.
 - `log/slog` loggers with request IDs and redaction of sensitive fields.
