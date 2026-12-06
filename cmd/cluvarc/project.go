@@ -107,7 +107,7 @@ func runMake(_ context.Context, args []string, stdout, _ io.Writer) error {
 	switch {
 	case kind == "module":
 		fmt.Fprintf(stdout, "\nregister it in bootstrap/app.go, for example:\n"+
-			"  %[1]sModule := %[1]s.New()\n  router.Group(\"/%[1]s\", %[1]sModule.Routes)\n  a.Register(..., %[1]sModule, ...)\n", pkg)
+			"  %[1]sModule := %[1]s.New(db)\n  router.Group(\"/%[1]s\", %[1]sModule.Routes)\n  a.Register(..., %[1]sModule, ...)\n", pkg)
 	case kind == "migration" && slices.Contains(files, "modules/"+pkg+"/migrations.go"):
 		fmt.Fprintf(stdout, "\nadd %sModule.Migrations() to migration.New in bootstrap/app.go\n", pkg)
 	case kind == "controller":

@@ -80,7 +80,7 @@ cluvarc make model Invoice --module=billing
 1. Register the module in `bootstrap/app.go` as the first `make` printed:
 
    ```go
-   billingModule := billing.New()
+   billingModule := billing.New(db)
    // ...
    migrator, err := migration.New(db, home.Migrations(), billingModule.Migrations())
    // ...
@@ -93,6 +93,7 @@ cluvarc make model Invoice --module=billing
    The version is the UTC time the file was made; keep it. `migrate up` refuses an up file that still holds only the comment `make` wrote.
 3. Call the controller's routes from the module: `func (m *Module) Routes(r *web.Router) { m.invoiceRoutes(r) }`.
    `make middleware` writes a method of the module, so it can use what the module holds, such as its database; add it in the same place with `r.Use(m.AuditMiddleware)`.
+   A service from `make service` is built from the database too: keep it in a field of `Module`, such as `invoices *InvoiceService`, set in `New` with `NewInvoiceService(db)`.
 4. Check it:
 
    ```sh

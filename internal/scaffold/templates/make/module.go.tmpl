@@ -3,14 +3,17 @@ package {{.Package}}
 
 import (
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/web"
 )
 
-// Module is the {{.Package}} module.
-type Module struct{}
+// Module is the {{.Package}} module; its handlers, middleware and services reach what it holds through m.
+type Module struct {
+	db *database.DB
+}
 
-// New creates the {{.Package}} module.
-func New() *Module { return &Module{} }
+// New creates the {{.Package}} module on db.
+func New(db *database.DB) *Module { return &Module{db: db} }
 
 // ID identifies the module.
 func (m *Module) ID() cluvarc.ModuleID { return "{{.Package}}" }

@@ -92,7 +92,7 @@ func TestNewProjectWorkflow(t *testing.T) {
 
 	// Add a module and follow the hints the tool prints.
 	hint := must(t, "make", "module", "Billing")
-	for _, want := range []string{"billingModule := billing.New()", `router.Group("/billing", billingModule.Routes)`} {
+	for _, want := range []string{"billingModule := billing.New(db)", `router.Group("/billing", billingModule.Routes)`} {
 		if !strings.Contains(hint, want) {
 			t.Errorf("make module hint %q lacks %q", hint, want)
 		}
@@ -122,7 +122,7 @@ func TestNewProjectWorkflow(t *testing.T) {
 	edit(t, "modules/billing/module.go", "func (m *Module) Routes(r *web.Router) {}",
 		"func (m *Module) Routes(r *web.Router) { r.Use(m.InvoiceMiddleware); m.invoiceRoutes(r) }\n\nfunc (m *Module) AdminRoutes(r *web.Router) { m.invoiceRoutes(r) }")
 	edit(t, "bootstrap/app.go", `"example.com/shop/modules/app"`, "\"example.com/shop/modules/app\"\n\t\"example.com/shop/modules/billing\"")
-	edit(t, "bootstrap/app.go", "home := app.New(db)", "home := app.New(db)\n\tbillingModule := billing.New()")
+	edit(t, "bootstrap/app.go", "home := app.New(db)", "home := app.New(db)\n\tbillingModule := billing.New(db)")
 	edit(t, "bootstrap/app.go", "migration.New(db, home.Migrations())", "migration.New(db, home.Migrations(), billingModule.Migrations())")
 	edit(t, "bootstrap/app.go", "home.Routes(router)", "home.Routes(router)\n\trouter.Group(\"/billing\", billingModule.Routes)\n\trouter.Group(\"/admin\", func(r *web.Router) { r.Group(\"/billing\", billingModule.AdminRoutes) })")
 	edit(t, "bootstrap/app.go", "a.Register(db, home, server)", "a.Register(db, home, billingModule, server)")
