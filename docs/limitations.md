@@ -70,7 +70,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - Without `scheduler.Shared`, every process that runs the scheduler runs every task. With it, a process that stops mid-run holds the task until its one-minute lease runs out, and a process that cannot reach the database to renew the lease may have another start the task while it still runs.
 - In a time zone with daylight saving, the scheduler follows the wall clock: a time skipped when clocks spring forward does not run that day, and a time repeated when clocks fall back runs twice.
 - `cache.Remember` merges concurrent misses within one process only; processes sharing a store each load the value.
-  A load that started before the data changed can cache the old value after the app deleted the key, so give data that changes a short ttl.
+  A load that started before the data changed can cache the old value after the app deleted the key, and callers that ask after the delete while that load runs get the old value too, so give data that changes a short ttl.
 - Fields added with `logging.With` go into the group of a later `WithGroup`.
   Redaction matches field names only; secrets inside struct fields, map values or error text are not redacted.
 

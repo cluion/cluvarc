@@ -56,6 +56,13 @@ func JSONFile(path string) Source {
 }
 
 // Env reads fields tagged with env from lookup, which is usually os.LookupEnv.
+// A tagged field takes a string, such as a Secret, a bool, integer, float, time.Duration or a type with an UnmarshalText method, such as time.Time:
+//   - bools take what strconv.ParseBool takes, such as true, false, 1 and 0;
+//   - integers are decimal, durations are as time.ParseDuration reads them, such as 1h30m, and a time.Time takes RFC 3339 only;
+//   - a variable that is set but empty is a value: it empties a string and fails for the other types.
+//
+// Another type, such as []string, fails Load even when its variable is unset; give the field a type of your own with UnmarshalText, such as one that splits on commas.
+// Untagged struct fields are read through, so a group of settings can be a struct of its own.
 func Env(lookup func(key string) (string, bool)) Source {
 	return func(dst any) error {
 		return applyEnv(reflect.ValueOf(dst).Elem(), lookup)

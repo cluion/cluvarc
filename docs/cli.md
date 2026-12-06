@@ -33,7 +33,7 @@ Creates files in the project in the current directory, which must hold `go.mod`.
 | Kind | Creates | Notes |
 | --- | --- | --- |
 | `module` | `modules/<name>/module.go` | Takes no `--module`. |
-| `migration` | `modules/<module>/migrations/<UTC time>_<name>.up.sql` and `.down.sql` | Also `migrations.go` when it is the module's first migration. |
+| `migration` | `modules/<module>/migrations/<UTC time>_<name>.up.sql` and `.down.sql` | Also `migrations.go` when it is the module's first migration. A module with SQL for each database, in `migrations/postgres` and `migrations/mysql` with `Dir: "migrations/" + d.Name()` as `auth.Migrations` does, moves the files there: the Source reads its directory only, and `migrate status` does not list files elsewhere. |
 | `controller` | `modules/<module>/<name>_controller.go` | A routes function and one handler. |
 | `service` | `modules/<module>/<name>_service.go` | A struct holding the database. |
 | `model` | `modules/<module>/<name>.go` | A row struct and its table, named the model plus "s". |

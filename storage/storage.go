@@ -50,6 +50,9 @@ type File interface {
 
 // Local is a Disk in a local directory; os.Root keeps every operation inside it, even through symbolic links.
 // It refuses an invalid path with an error matching fs.ErrInvalid, so a handler can answer it with 400.
+// Put writes to a hidden .tmp- file next to the path and renames it, so a process killed during Put leaves that file behind.
+// Remove such files that have not changed for longer than an upload can stall, such as with find <dir> -name '.tmp-*' -mmin +60 -delete.
+// Delete removes the file only; directories it leaves empty stay.
 type Local struct {
 	dir string
 }
