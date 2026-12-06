@@ -18,9 +18,30 @@ import (
 // Open, Exists and Delete report a missing file with an error matching fs.ErrNotExist, except that Exists returns false.
 type Disk interface {
 	Put(ctx context.Context, path string, r io.Reader) error
-	Open(ctx context.Context, path string) (io.ReadCloser, error)
+	Open(ctx context.Context, path string) (File, error)
 	Exists(ctx context.Context, path string) (bool, error)
 	Delete(ctx context.Context, path string) error
+}
+
+// File is a stored file open for reading.
+// Stat reports its size and modification time, and with Seek http.ServeContent can send it, answering range and conditional requests:
+//
+//	f, err := disk.Open(ctx, p)
+//	if errors.Is(err, fs.ErrNotExist) {
+//		return web.NewError(http.StatusNotFound, "file not found")
+//	}
+//	if err != nil {
+//		return err
+//	}
+//	defer f.Close()
+//	info, err := f.Stat()
+//	if err != nil {
+//		return err
+//	}
+//	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+type File interface {
+	io.ReadSeekCloser
+	Stat() (fs.FileInfo, error)
 }
 
 // Local is a Disk in a local directory; os.Root keeps every operation inside it, even through symbolic links.
@@ -116,7 +137,7 @@ func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
 }
 
 // Open opens the file at p for reading.
-func (l *Local) Open(ctx context.Context, p string) (io.ReadCloser, error) {
+func (l *Local) Open(ctx context.Context, p string) (File, error) {
 	root, err := l.open(ctx, p)
 	if err != nil {
 		return nil, err

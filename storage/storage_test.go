@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +83,44 @@ func TestPutOpenDelete(t *testing.T) {
 	}
 	if err := disk.Delete(ctx, "outbox"); err == nil {
 		t.Fatal("Delete should refuse a directory")
+	}
+}
+
+func TestOpenedFilesServeDownloads(t *testing.T) {
+	disk, _ := newDisk(t)
+	if err := disk.Put(context.Background(), "docs/report.pdf", strings.NewReader("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, err := disk.Open(r.Context(), "docs/report.pdf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.Size() != 10 || info.Name() != "report.pdf" {
+			t.Fatalf("Stat = %v, %v; want report.pdf of 10 bytes", info, err)
+		}
+		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	})
+	send := func(header, value string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/download", nil)
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := send("", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "0123456789" || rec.Header().Get("Content-Type") != "application/pdf" {
+		t.Fatalf("GET: status = %d, Content-Type = %q, body = %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+	}
+	if rec := send("Range", "bytes=2-5"); rec.Code != http.StatusPartialContent || rec.Body.String() != "2345" {
+		t.Fatalf("range: status = %d, body = %q; want 206 2345", rec.Code, rec.Body)
+	}
+	if rec := send("If-Modified-Since", rec.Header().Get("Last-Modified")); rec.Code != http.StatusNotModified {
+		t.Fatalf("conditional: status = %d, want 304", rec.Code)
 	}
 }
 
