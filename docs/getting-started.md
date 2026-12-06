@@ -147,7 +147,7 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 }, database.MaxAttempts(5))
 ```
 
-Only the outermost `Transaction` retries, so its function may run more than once: send mail and call other services after it returns, not inside it.
+Only the outermost `Transaction` retries, so its function may run more than once: send mail and call other services after it returns, or in `db.AfterCommit`, which runs only for the attempt that commits.
 Locking rows in the same order everywhere, such as by ID, makes deadlocks rarer.
 
 A transaction runs at the database's default isolation level, READ COMMITTED on PostgreSQL and REPEATABLE READ on MySQL, unless `database.Isolation` sets another.

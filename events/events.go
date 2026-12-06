@@ -1,7 +1,7 @@
 // Package events delivers typed events to listeners registered in bootstrap.
 // Publish runs the listeners synchronously in the caller's goroutine, with the caller's ctx.
 // Inside a transaction, listeners that write through the same database.DB take part in it and are undone with it; other side effects, such as mail, are not.
-// So publish after the commit when listeners act outside the database.
+// So publish after the commit when listeners act outside the database, such as in database.DB's AfterCommit.
 // Once the data is committed, log Publish's error instead of returning it: returned from a queue job, it would run the job, and repeat its work, again.
 package events
 

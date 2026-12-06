@@ -677,3 +677,59 @@ func TestTransactionIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestAfterCommit(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		var ran []string
+		// add records the function's name and the rows it sees; Count fails if fn's ctx still carries the ended transaction.
+		add := func(ctx context.Context, name string) {
+			db.AfterCommit(ctx, func(ctx context.Context) {
+				n, err := samples.Query(db).Count(ctx)
+				if err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+				ran = append(ran, fmt.Sprintf("%s:%d", name, n))
+			})
+		}
+		add(ctx, "no transaction")
+
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if err := samples.Insert(ctx, db, &sample{Name: "saved", Created: created}); err != nil {
+				return err
+			}
+			add(ctx, "outer")
+			if err := db.Transaction(ctx, func(ctx context.Context) error { add(ctx, "released"); return nil }); err != nil {
+				return err
+			}
+			if err := db.Transaction(ctx, func(ctx context.Context) error { add(ctx, "rolled back"); return errBoom }); !errors.Is(err, errBoom) {
+				return fmt.Errorf("nested = %v, want errBoom", err)
+			}
+			if len(ran) != 1 {
+				return fmt.Errorf("ran %v before the commit", ran)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Transaction(ctx, func(ctx context.Context) error { add(ctx, "failed"); return errBoom }); !errors.Is(err, errBoom) {
+			t.Fatalf("Transaction = %v, want errBoom", err)
+		}
+		attempts := 0
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			attempts++
+			add(ctx, fmt.Sprint("attempt ", attempts))
+			if attempts == 1 {
+				return sqlStateError("40001")
+			}
+			return nil
+		}, database.MaxAttempts(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"no transaction:0", "outer:1", "released:1", "attempt 2:1"}; !slices.Equal(ran, want) {
+			t.Fatalf("ran %v, want %v", ran, want)
+		}
+	})
+}

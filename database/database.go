@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -96,6 +97,9 @@ type txState struct {
 	savepoints atomic.Int64
 	// aborted holds why the transaction was rolled back before its fn returned.
 	aborted atomic.Pointer[error]
+	// mu guards afterCommit, the functions AfterCommit added.
+	mu          sync.Mutex
+	afterCommit []func(context.Context)
 }
 
 // abort rolls the whole transaction back when one of its savepoints failed.
@@ -110,10 +114,27 @@ func (db *DB) tx(ctx context.Context) *txState {
 	return t
 }
 
+// AfterCommit runs fn once the transaction that ctx carries has committed, or at once when ctx carries no transaction of db.
+// Use it for work that must not happen unless the data is saved, such as sending mail or publishing events whose listeners act outside the database.
+// fn is dropped if the transaction rolls back, or the nested Transaction it was added in does; with MaxAttempts, only the attempt that commits runs its functions.
+// The outermost Transaction runs them in the order they were added, with the ctx it was called with, before it returns.
+// The data stays committed whatever they do, so they handle their own errors, such as by logging them.
+func (db *DB) AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
+	t := db.tx(ctx)
+	if t == nil {
+		fn(ctx)
+		return
+	}
+	t.mu.Lock()
+	t.afterCommit = append(t.afterCommit, fn)
+	t.mu.Unlock()
+}
+
 // Transaction runs fn in a transaction that fn's ctx carries: every query that db runs with that ctx, through tables, queries and the services that use them, takes part in it.
 // It commits when fn returns nil and rolls back when fn returns an error or panics.
 // With MaxAttempts it runs fn again after a deadlock or another error that IsRetryable recognizes.
 // It uses the database's default isolation level unless Isolation sets another.
+// Work that must wait for the commit, such as sending mail, goes in AfterCommit.
 // Called with a ctx that already carries a transaction of db, it runs fn in a savepoint instead: an error undoes only fn's work, and the outer transaction carries on or rolls back as its own fn decides.
 // If the savepoint itself fails, such as after a MySQL deadlock, which ends the whole transaction, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
 // fn's ctx must not be used once fn returns, since its transaction has ended; queries with it then fail with sql.ErrTxDone.
@@ -159,7 +180,7 @@ type txConfig struct {
 
 // MaxAttempts runs a transaction up to n times, 1 by default, while it fails with an error that IsRetryable recognizes.
 // Each new attempt waits a little longer than the one before, with jitter, so the transactions that collided do not collide again.
-// fn then may run more than once: it should not change anything outside the transaction, such as by sending mail, and should reset at its start what it sets for the caller.
+// fn then may run more than once: it should change nothing outside the transaction, such as by sending mail, except through AfterCommit, and should reset at its start what it sets for the caller.
 // A nested Transaction does not retry, since on MySQL its error has already ended the whole transaction; the outermost Transaction retries when the error reaches it.
 func MaxAttempts(n int) TxOption { return func(c *txConfig) { c.attempts = n } }
 
@@ -204,6 +225,12 @@ func (db *DB) runTx(ctx context.Context, fn func(ctx context.Context) error, lev
 	if err := sqlTx.Commit(); err != nil {
 		return fmt.Errorf("database: commit: %w", err)
 	}
+	t.mu.Lock()
+	after := t.afterCommit
+	t.mu.Unlock()
+	for _, fn := range after {
+		fn(ctx)
+	}
 	return nil
 }
 
@@ -215,8 +242,15 @@ func (t *txState) savepoint(ctx context.Context, fn func(ctx context.Context) er
 		t.abort(err)
 		return err
 	}
+	t.mu.Lock()
+	added := len(t.afterCommit)
+	t.mu.Unlock()
 	// A canceled ctx must not stop the rollback; once database/sql has ended the transaction, it reports ErrTxDone.
 	rollback := func() error {
+		// What fn added to AfterCommit is undone with its work.
+		t.mu.Lock()
+		t.afterCommit = t.afterCommit[:added]
+		t.mu.Unlock()
 		_, err := t.ExecContext(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name)
 		if errors.Is(err, sql.ErrTxDone) {
 			return nil

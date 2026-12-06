@@ -174,8 +174,22 @@ A listener that fails or panics does not stop the others.
 Where to publish:
 
 - Inside a transaction, listeners that write through the same `database.DB` take part in it and are undone with it.
-- Listeners that act outside the database, such as by sending mail, are not undone. Publish after the commit when listeners do that, or have the listener dispatch a job, which commits with the transaction.
+- Listeners that act outside the database, such as by sending mail, are not undone. When listeners do that, publish in `db.AfterCommit`, which waits until the outermost transaction commits and drops the call if it rolls back, or have the listener dispatch a job, which commits with the transaction.
 - Once the data is committed, log the error from `Publish` instead of returning it. Returned from a job handler, it would run the job, and repeat its work, again.
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := users.Insert(ctx, db, &u); err != nil {
+		return err
+	}
+	db.AfterCommit(ctx, func(ctx context.Context) {
+		if err := events.Publish(ctx, bus, usercontract.Created{UserID: u.ID}); err != nil {
+			log.ErrorContext(ctx, "listeners of Created failed", "user_id", u.ID, "error", err)
+		}
+	})
+	return nil
+})
+```
 
 ## SQLite
 

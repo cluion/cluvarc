@@ -61,7 +61,7 @@ func (m *Module) Migrations() migration.Source {
 	return migration.Source{Module: m.ID(), FS: migrations, Dir: "migrations"}
 }
 
-// Create stores a new user, queues its welcome message in the same transaction and then publishes usercontract.Created.
+// Create stores a new user, queues its welcome message in the same transaction and publishes usercontract.Created once it commits.
 // The email is stored in lower case, so it is unique regardless of case.
 func (m *Module) Create(ctx context.Context, name, email, pw string) (User, error) {
 	// Hash before the transaction, so the deliberately slow hash does not hold a connection.
@@ -74,15 +74,17 @@ func (m *Module) Create(ctx context.Context, name, email, pw string) (User, erro
 		if err := users.Insert(ctx, m.db, &u); err != nil {
 			return emailTaken(err)
 		}
+		// Listeners run right away, so the event waits for the commit, of the caller's transaction too if Create runs in one.
+		// The user exists by then, so a failed listener is logged rather than failing the request.
+		m.db.AfterCommit(ctx, func(ctx context.Context) {
+			if err := events.Publish(ctx, m.bus, usercontract.Created{UserID: u.ID}); err != nil {
+				m.log.ErrorContext(ctx, "user: listeners of Created failed", "user_id", u.ID, "error", err)
+			}
+		})
 		return SendWelcome.Dispatch(ctx, m.db, Welcome{UserID: u.ID})
 	})
 	if err != nil {
 		return User{}, err
-	}
-	// Listeners run right away, so the event is published only after the commit.
-	// The user exists by now, so a failed listener is logged rather than failing the request.
-	if err := events.Publish(ctx, m.bus, usercontract.Created{UserID: u.ID}); err != nil {
-		m.log.ErrorContext(ctx, "user: listeners of Created failed", "user_id", u.ID, "error", err)
 	}
 	return u, nil
 }
