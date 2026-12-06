@@ -99,13 +99,16 @@ func Handle[T any](w *Worker, job Job[T], fn func(ctx context.Context, payload T
 // ID returns ModuleID, so an App can register only one Worker.
 func (w *Worker) ID() cluvarc.ModuleID { return ModuleID }
 
-// Start reports configuration and registration errors before any job runs.
-func (w *Worker) Start(context.Context) error {
+// Start reports configuration and registration errors, and a missing jobs table, before any job runs.
+func (w *Worker) Start(ctx context.Context) error {
 	if len(w.errs) > 0 {
 		return errors.Join(w.errs...)
 	}
 	if len(w.handlers) == 0 {
 		return errNoHandlers
+	}
+	if _, err := jobs.Query(w.db).Limit(1).All(ctx); err != nil {
+		return fmt.Errorf("queue: read the jobs table: %w (apply the migration from queue.Migrations)", err)
 	}
 	return nil
 }
@@ -290,6 +293,9 @@ func (w *Worker) process(ctx context.Context, r record) error {
 	runCtx, cancelRun := context.WithTimeout(ctx, h.cfg.timeout)
 	runCtx = WithJob(runCtx, RunningJob{ID: r.ID, Name: r.Job, Attempt: r.Attempts, MaxAttempts: h.cfg.maxAttempts})
 	err := runHandler(runCtx, h, r.Payload)
+	if err != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		err = fmt.Errorf("job timed out after %s: %w", h.cfg.timeout, err)
+	}
 	cancelRun()
 	if time.Now().UnixMilli() > r.ReservedUntil {
 		log.WarnContext(ctx, "queue: job handler returned after its reservation expired, so another worker may have run the job too; handlers must return when ctx is done", "timeout", h.cfg.timeout)

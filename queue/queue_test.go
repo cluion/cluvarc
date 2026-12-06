@@ -475,6 +475,28 @@ func TestHandlersThatOutrunTheirReservation(t *testing.T) {
 	})
 }
 
+// A job that runs out of time says so, instead of only "context deadline exceeded".
+func TestTimeoutNamesItself(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		job := queue.MustJob[int]("test.timeout", queue.Timeout(50*time.Millisecond), queue.MaxAttempts(1))
+		w := newWorker(db)
+		queue.Handle(w, job, func(ctx context.Context, _ int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if err := job.Dispatch(t.Context(), db, 1); err != nil {
+			t.Fatal(err)
+		}
+		const want = "job timed out after 50ms: context deadline exceeded"
+		if err := w.Drain(t.Context(), 0); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Drain = %v, want %q", err, want)
+		}
+		if got := rows(t, db); len(got) != 1 || got[0].LastError != want {
+			t.Fatalf("rows = %+v, want the timeout stored", got)
+		}
+	})
+}
+
 // A handler's error is stored even when the database could not take its text as it is.
 func TestStoresErrorsEveryDatabaseCanHold(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
@@ -656,6 +678,11 @@ func TestStartReportsSetupErrors(t *testing.T) {
 			queue.Handle(w, queue.Job[int]{}, func(context.Context, int) error { return nil })
 			return w
 		}, "not made by MustJob"},
+		{"missing table", func() *queue.Worker {
+			w := newWorker(db)
+			queue.Handle(w, ok, func(context.Context, int) error { return nil })
+			return w
+		}, "apply the migration from queue.Migrations"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

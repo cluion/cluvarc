@@ -46,6 +46,9 @@ func TestPublishRunsEveryListenerInOrder(t *testing.T) {
 	if !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "panic: listener bug") {
 		t.Fatalf("Publish error = %v, want both failures", err)
 	}
+	if !strings.Contains(err.Error(), "events_test.go") {
+		t.Fatalf("Publish error = %v, want the panic's stack trace", err)
+	}
 	if !strings.Contains(err.Error(), "events: events_test.userCreated: listener go.cluion.com/cluvarc/events_test.TestPublishRunsEveryListenerInOrder.func1: boom") {
 		t.Fatalf("error should name the event and the listener: %v", err)
 	}

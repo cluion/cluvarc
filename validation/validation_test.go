@@ -59,6 +59,7 @@ func TestRules(t *testing.T) {
 		{"max length counts characters", validation.MaxLen(2)("日本"), ""},
 		{"max length", validation.MaxLen(2)("abc"), "must be at most 2 characters"},
 		{"max number", validation.Max(1.5)(2), "must be at most 1.5"},
+		{"one of shows an empty value", validation.OneOf("", "admin")("x"), `must be one of: "", admin`},
 		{"required zero int", validation.Required(0), "is required"},
 		{"email accepts empty", validation.Email(""), ""},
 		{"email rejects missing domain", validation.Email("ada"), "must be a valid email address"},

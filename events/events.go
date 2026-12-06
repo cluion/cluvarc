@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 )
@@ -67,7 +68,7 @@ func Publish[E any](ctx context.Context, b *Bus, e E) error {
 func call(ctx context.Context, l listener, e any) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v", p)
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()
 	return l.call(ctx, e)

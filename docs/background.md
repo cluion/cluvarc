@@ -80,7 +80,7 @@ func (m *Module) SendWelcome(ctx context.Context, w Welcome) error {
 ```
 
 Records logged with `ctx` carry `job`, `job_id` and `attempt`.
-When the timeout passes, `ctx` is canceled.
+When the timeout passes, `ctx` is canceled, and the error the handler returns is recorded as `job timed out after ...`.
 The handler must then return: 1 minute later its reservation ends, and another worker may run the job again while it still runs. Its own worker does not, and logs a warning when the handler returns.
 
 A test can call a handler without a worker, with a `ctx` from `queue.WithJob`:
@@ -171,7 +171,7 @@ err := events.Publish(ctx, bus, usercontract.Created{UserID: u.ID})
 ```
 
 `Publish` runs the listeners one after another, in the caller's goroutine and with the caller's `ctx`, and returns their errors joined.
-A listener that fails or panics does not stop the others.
+A listener that fails or panics does not stop the others; a panic's error carries its stack trace.
 
 Where to publish:
 

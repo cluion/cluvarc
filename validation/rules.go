@@ -63,6 +63,9 @@ func OneOf[T comparable](allowed ...T) Rule[T] {
 	names := make([]string, len(allowed))
 	for i, a := range allowed {
 		names[i] = fmt.Sprint(a)
+		if names[i] == "" {
+			names[i] = `""`
+		}
 	}
 	msg := "must be one of: " + strings.Join(names, ", ")
 	return func(v T) error {
