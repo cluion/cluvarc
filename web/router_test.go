@@ -490,14 +490,22 @@ func TestRenderErrorsCoversEveryErrorResponse(t *testing.T) {
 		return err
 	}
 	r := web.NewRouter(slog.New(slog.DiscardHandler), web.RenderErrors(render))
-	r.Use(func(next web.Handler) web.Handler {
-		return func(w http.ResponseWriter, req *http.Request) error {
-			return next(w, req.WithContext(context.WithValue(req.Context(), userKey{}, "ada")))
+	seen := func(name string) web.Middleware {
+		return func(next web.Handler) web.Handler {
+			return func(w http.ResponseWriter, req *http.Request) error {
+				w.Header().Add("X-Seen", name)
+				return next(w, req.WithContext(context.WithValue(req.Context(), userKey{}, "ada")))
+			}
 		}
-	})
+	}
+	r.Use(seen("root"))
 	r.Get("/forbidden", func(http.ResponseWriter, *http.Request) error { return web.NewError(http.StatusForbidden, "not yours") })
 	r.Get("/panic", func(http.ResponseWriter, *http.Request) error { panic("bug") })
 	r.Post("/form", func(http.ResponseWriter, *http.Request) error { return nil })
+	r.Group("/admin", func(r *web.Router) {
+		r.Use(seen("group"))
+		r.Get("/home", text("admin"))
+	})
 	h := mustHandler(t, r)
 	crossSite := httptest.NewRequest(http.MethodPost, "/form", nil)
 	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -508,9 +516,10 @@ func TestRenderErrorsCoversEveryErrorResponse(t *testing.T) {
 	}{
 		{httptest.NewRequest(http.MethodGet, "/forbidden", nil), 403, "<p>403|not yours|ada</p>"},
 		{httptest.NewRequest(http.MethodGet, "/panic", nil), 500, "<p>500||ada</p>"},
-		{httptest.NewRequest(http.MethodGet, "/missing", nil), 404, "<p>404||</p>"},
-		{httptest.NewRequest(http.MethodDelete, "/forbidden", nil), 405, "<p>405||</p>"},
-		{crossSite, 403, "<p>403|cross-origin request rejected|</p>"},
+		{httptest.NewRequest(http.MethodGet, "/missing", nil), 404, "<p>404||ada</p>"},
+		{httptest.NewRequest(http.MethodGet, "/admin/missing", nil), 404, "<p>404||ada</p>"},
+		{httptest.NewRequest(http.MethodDelete, "/forbidden", nil), 405, "<p>405||ada</p>"},
+		{crossSite, 403, "<p>403|cross-origin request rejected|ada</p>"},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, tt.req)
@@ -519,6 +528,10 @@ func TestRenderErrorsCoversEveryErrorResponse(t *testing.T) {
 		}
 		if tt.code == 405 && rec.Header().Get("Allow") == "" {
 			t.Error("405 lost its Allow header")
+		}
+		// The router's own middleware runs once for every response, and a group's never runs for a path no route matches.
+		if got := rec.Header().Values("X-Seen"); !slices.Equal(got, []string{"root"}) {
+			t.Errorf("%s %s ran middleware %q, want the router's once", tt.req.Method, tt.req.URL.Path, got)
 		}
 	}
 }

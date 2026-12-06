@@ -32,6 +32,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - `TrustedProxies` reads `X-Forwarded-For` only, not the `Forwarded` header of RFC 7239, and keeps no other forwarded details, such as the original scheme.
 - `CORS` applies to every route and takes exact origins, with no wildcard. An API that every site may read needs a wrapper of its own around the router's handler, which also sees preflight requests no route matches.
 - No HSTS or Content-Security-Policy header is set by default; add them in a middleware when you serve HTML over HTTPS.
+  Add that middleware with `Use` on the router itself: a group's middleware does not run for paths no route matches, while the router's also runs for 404, 405 and rejected cross-origin requests.
 
 ## Database
 

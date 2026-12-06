@@ -243,7 +243,8 @@ router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
   Reading the whole request may also take longer than the server's `ReadTimeout` of 30 seconds; the handler extends it with `http.NewResponseController(w).SetReadDeadline` before reading the body.
 - A template that fails halfway has already sent what it wrote. Render into a buffer first when that matters.
 
-`web.RenderErrors` renders every error response, so pages get an HTML error page while an API keeps problem+json:
+`web.RenderErrors` renders every error response, so pages get an HTML error page while an API keeps problem+json.
+The router's own middleware, such as `sessions.Middleware` below, also runs for 404, 405 and rejected cross-origin requests, so every error page can show the signed-in user:
 
 ```go
 router := web.NewRouter(log, web.RenderErrors(func(w http.ResponseWriter, r *http.Request, p web.Problem) error {

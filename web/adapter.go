@@ -30,7 +30,7 @@ type Problem struct {
 type ErrorRenderer func(w http.ResponseWriter, r *http.Request, p Problem) error
 
 // RenderErrors makes the router write every error response with render: errors from handlers and middleware, panics, paths and methods no route matches, and rejected cross-origin requests.
-// For an error from a handler, r is the request the handler received, so it carries what middleware added, such as the signed-in user.
+// r is the request as the middleware passed it on, so it carries what middleware added, such as the signed-in user; for a request no route takes, that is the middleware added to the router itself.
 // render can fall back to WriteProblem, such as for API paths; if it fails or writes nothing, the router sends the problem response itself.
 func RenderErrors(render ErrorRenderer) RouterOption {
 	return func(t *table) {
@@ -133,6 +133,7 @@ func classify(err error) (Problem, http.Header) {
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
+// Those replies, and rejected cross-origin requests, pass the root router's middleware, as routes do.
 // It also adds the security headers and any CORS headers, answers CORS preflight requests, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id, added to log records written with the request's context and returned by RequestID.
 // Behind a trusted proxy, it sets RemoteAddr to the client's address.
 type rootHandler struct {
@@ -152,7 +153,7 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.t.csrf.Check(r); err != nil {
-		h.t.writeError(w, r, Problem{Status: http.StatusForbidden, Detail: "cross-origin request rejected"}, nil)
+		h.t.rejects[http.StatusForbidden].ServeHTTP(w, r)
 		return
 	}
 	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, t: h.t, req: r}, r)
@@ -210,7 +211,7 @@ type responseWriter struct {
 func (w *responseWriter) WriteHeader(code int) {
 	if !w.started && !w.matched && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
 		w.started, w.muted = true, true
-		w.t.writeError(w.ResponseWriter, w.req, Problem{Status: code}, nil)
+		w.t.rejects[code].ServeHTTP(w.ResponseWriter, w.req)
 		return
 	}
 	// Informational 1xx headers, except 101, do not start the response.

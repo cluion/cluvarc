@@ -39,6 +39,7 @@ type table struct {
 	routes  []route
 	errs    []error
 	handler http.Handler
+	rejects map[int]http.Handler // by status, the answers to requests no route takes
 }
 
 type route struct {
@@ -68,6 +69,7 @@ func NewRouter(log *slog.Logger, opts ...RouterOption) *Router {
 
 // Use adds middleware to this router or group; the first added runs outermost.
 // It must be called before any route or group is added here, so the middleware order is fixed and visible.
+// Middleware added to the router itself, outside any group, also runs for paths and methods no route matches and for rejected cross-origin requests, so their error responses get the headers and request values it adds; no handler runs for them.
 func (r *Router) Use(mws ...Middleware) {
 	r.checkOpen()
 	if r.routed {
@@ -204,6 +206,10 @@ func (r *Router) Handler() (http.Handler, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	t.rejects = make(map[int]http.Handler)
+	for _, e := range []*Error{NewError(http.StatusNotFound, ""), NewError(http.StatusMethodNotAllowed, ""), NewError(http.StatusForbidden, "cross-origin request rejected")} {
+		t.rejects[e.Status] = endpoint{h: t.chain(func(http.ResponseWriter, *http.Request) error { return e }, r.mws), t: t}
+	}
 	t.handler = rootHandler{mux: mux, t: t}
 	return t.handler, nil
 }
@@ -218,15 +224,19 @@ func register(mux *http.ServeMux, rt route, t *table) (err error) {
 			err = fmt.Errorf("web: %s %s: %s", rt.method, rt.path, registeredAt.ReplaceAllString(fmt.Sprint(p), ""))
 		}
 	}()
-	h := rt.h
+	mux.Handle(rt.method+" "+rt.path, endpoint{h: t.chain(rt.h, rt.mws), t: t})
+	return nil
+}
+
+// chain wraps h in mws, the first outermost.
+func (t *table) chain(h Handler, mws []Middleware) Handler {
 	if t.render != nil {
 		h = recordReached(h)
 	}
-	for _, mw := range slices.Backward(rt.mws) {
+	for _, mw := range slices.Backward(mws) {
 		h = mw(h)
 	}
-	mux.Handle(rt.method+" "+rt.path, endpoint{h: h, t: t})
-	return nil
+	return h
 }
 
 func (r *Router) checkOpen() {
