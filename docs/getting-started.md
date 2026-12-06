@@ -323,6 +323,7 @@ On the server:
 1. Copy `release/` to the server.
 2. Set the environment variables from `.env.example`, such as `HTTP_ADDR` and `DATABASE_URL`. Keep secrets in the server's environment or secret store, not in the release.
    The default `HTTP_ADDR` accepts local connections only, which suits a reverse proxy on the same host; in a container, or behind a proxy elsewhere, set `HTTP_ADDR=:8080`.
+   Behind a proxy, every request comes from the proxy's address, so `RateLimit` with `ClientIP` counts all clients together. Name the proxy in `bootstrap/app.go`, such as `web.NewRouter(log, web.TrustedProxies("127.0.0.1", "::1"))` for one on the same host, and have it add the client to `X-Forwarded-For`; with nginx, `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
 3. With SQLite, the database is `storage/app.db` under the working directory: create `storage/` and keep it across deploys.
 4. Run the migrations, then the server:
 

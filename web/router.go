@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ type table struct {
 	log     *slog.Logger
 	render  ErrorRenderer
 	csrf    *http.CrossOriginProtection
+	proxies []netip.Prefix
 	maxBody int64
 	routes  []route
 	errs    []error

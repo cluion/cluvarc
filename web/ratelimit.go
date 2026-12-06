@@ -13,7 +13,7 @@ import (
 var errTooManyRequests = NewError(http.StatusTooManyRequests, "too many requests, try again later")
 
 // RateLimit lets each client make n requests per period, earned back evenly over the period, and answers the rest with 429 and Retry-After.
-// key tells clients apart; use ClientIP, or behind a reverse proxy a function that reads the address the proxy sets.
+// key tells clients apart, such as ClientIP; behind a reverse proxy, name it with TrustedProxies, or every client shares the proxy's count.
 // Every route the middleware is used on shares the same counts; call RateLimit again for separate ones.
 // It panics when n or period is not positive or key is nil.
 // Counts live in this process, so each instance of the app allows n on its own.
@@ -68,7 +68,7 @@ func (l *limiter) wait(key string, now time.Time) time.Duration {
 }
 
 // ClientIP returns the address the request came from, with IPv6 addresses cut to their /64 network, which a single client often controls.
-// Behind a reverse proxy this is the proxy's address.
+// Behind a reverse proxy this is the proxy's address, unless the router trusts it with TrustedProxies.
 func ClientIP(r *http.Request) string {
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {

@@ -126,6 +126,7 @@ func classify(err error) Problem {
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
 // It also adds the security headers, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
+// Behind a trusted proxy, it sets RemoteAddr to the client's address.
 type rootHandler struct {
 	mux *http.ServeMux
 	t   *table
@@ -137,6 +138,9 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := newRequestID()
 	w.Header().Set("X-Request-Id", id)
 	r = r.WithContext(logging.With(r.Context(), slog.String("request_id", id)))
+	if len(h.t.proxies) > 0 {
+		r.RemoteAddr = h.t.clientAddr(r) // r is WithContext's copy, so the server's request keeps the proxy's address
+	}
 	if err := h.t.csrf.Check(r); err != nil {
 		h.t.writeError(w, r, Problem{Status: http.StatusForbidden, Detail: "cross-origin request rejected"})
 		return

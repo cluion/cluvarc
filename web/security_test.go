@@ -139,9 +139,10 @@ func TestBodyLimits(t *testing.T) {
 }
 
 func TestRouterOptionErrors(t *testing.T) {
-	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(0), web.TrustedOrigins("not an origin"), nil)
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(0), web.TrustedOrigins("not an origin"), nil,
+		web.TrustedProxies("10.0.0.0/33"), web.TrustedProxies("proxy.example"))
 	_, err := r.Handler()
-	for _, want := range []string{"BodyLimit 0", "TrustedOrigins", "nil option"} {
+	for _, want := range []string{"BodyLimit 0", "TrustedOrigins", "nil option", "10.0.0.0/33", "proxy.example"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Handler error = %v, want it to mention %q", err, want)
 		}
@@ -164,6 +165,65 @@ func TestTrustedOriginsThatNoBrowserSends(t *testing.T) {
 		_, err := web.NewRouter(slog.New(slog.DiscardHandler), web.TrustedOrigins(origin)).Handler()
 		if ok != (err == nil) || err != nil && !strings.Contains(err.Error(), origin) {
 			t.Errorf("TrustedOrigins(%q): Handler error = %v, want accepted = %v", origin, err, ok)
+		}
+	}
+}
+
+func TestTrustedProxiesSetTheClientAddress(t *testing.T) {
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.TrustedProxies("10.0.0.0/8", "::1"))
+	var got string
+	r.Get("/", func(_ http.ResponseWriter, r *http.Request) error {
+		got = r.RemoteAddr
+		return nil
+	})
+	h := mustHandler(t, r)
+	tests := []struct {
+		name, remote string
+		forwarded    []string
+		want         string
+	}{
+		{"untrusted sender", "203.0.113.7:1234", []string{"198.51.100.1"}, "203.0.113.7:1234"},
+		{"trusted proxy", "10.0.0.2:5678", []string{"198.51.100.1"}, "198.51.100.1:0"},
+		{"value sent by the client", "10.0.0.2:5678", []string{"192.0.2.66, 198.51.100.1"}, "198.51.100.1:0"},
+		{"chain of trusted proxies", "10.0.0.2:5678", []string{"198.51.100.1, 10.1.2.3"}, "198.51.100.1:0"},
+		{"several header lines", "10.0.0.2:5678", []string{"192.0.2.66", "198.51.100.1, 10.1.2.3"}, "198.51.100.1:0"},
+		{"only trusted addresses", "10.0.0.2:5678", []string{"10.9.9.9, 10.1.2.3"}, "10.9.9.9:0"},
+		{"no header", "10.0.0.2:5678", nil, "10.0.0.2:5678"},
+		{"not an address", "10.0.0.2:5678", []string{"198.51.100.1, unknown"}, "10.0.0.2:5678"},
+		{"port", "10.0.0.2:5678", []string{"198.51.100.1:4711"}, "198.51.100.1:0"},
+		{"IPv6", "[::1]:5678", []string{"2001:db8::1"}, "[2001:db8::1]:0"},
+		{"IPv6 with port", "[::1]:5678", []string{"[2001:db8::1]:4711"}, "[2001:db8::1]:0"},
+		{"IPv4-mapped", "[::ffff:10.0.0.2]:5678", []string{"::ffff:198.51.100.1"}, "198.51.100.1:0"},
+	}
+	for _, tt := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = tt.remote
+		for _, v := range tt.forwarded {
+			req.Header.Add("X-Forwarded-For", v)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if got != tt.want || req.RemoteAddr != tt.remote {
+			t.Errorf("%s: handler saw RemoteAddr %q, want %q; the server's request has %q", tt.name, got, tt.want, req.RemoteAddr)
+		}
+	}
+}
+
+func TestRateLimitCountsClientsBehindTrustedProxy(t *testing.T) {
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.TrustedProxies("127.0.0.1"))
+	r.Use(web.RateLimit(1, time.Hour, web.ClientIP))
+	r.Get("/", text("ok"))
+	h := mustHandler(t, r)
+	for i, tt := range []struct {
+		client string
+		want   int
+	}{{"198.51.100.1", 200}, {"198.51.100.2", 200}, {"198.51.100.1", 429}} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:5678"
+		req.Header.Set("X-Forwarded-For", tt.client)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Errorf("request %d from %s through the proxy = %d, want %d", i+1, tt.client, rec.Code, tt.want)
 		}
 	}
 }

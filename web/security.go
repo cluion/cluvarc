@@ -3,7 +3,9 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -41,6 +43,82 @@ func checkOrigin(o string) error {
 		return fmt.Errorf("invalid origin %q: browsers leave out the default port", o)
 	}
 	return nil
+}
+
+// TrustedProxies names the reverse proxies whose X-Forwarded-For header the router believes, as addresses such as "127.0.0.1" or networks such as "10.0.0.0/8".
+// For a request from one of them, the router sets r.RemoteAddr to the client the header names, with port 0, so ClientIP, RateLimit and handlers see the client instead of the proxy.
+// The header is read from the right, past trusted proxies, so a client outside them cannot choose its address by sending the header itself.
+// The proxy must add the address it received the request from, as nginx does with proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for.
+// A request from another address, or without the header, keeps its RemoteAddr.
+func TrustedProxies(proxies ...string) RouterOption {
+	return func(t *table) {
+		for _, p := range proxies {
+			prefix, err := parseProxy(p)
+			if err != nil {
+				t.errs = append(t.errs, fmt.Errorf("web: TrustedProxies: %w", err))
+				continue
+			}
+			t.proxies = append(t.proxies, prefix)
+		}
+	}
+}
+
+// parseProxy reads an address, or a network in CIDR notation.
+func parseProxy(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	ip = ip.Unmap().WithZone("")
+	return netip.PrefixFrom(ip, ip.BitLen()), nil
+}
+
+// clientAddr returns r.RemoteAddr, or for a request from a trusted proxy the client that X-Forwarded-For names.
+// An entry that is not an address ends the search at the last address read.
+func (t *table) clientAddr(r *http.Request) string {
+	addr := r.RemoteAddr
+	if ap, err := netip.ParseAddrPort(addr); err != nil || !t.trusted(ap.Addr()) {
+		return addr
+	}
+	lines := r.Header.Values("X-Forwarded-For")
+	for i := len(lines) - 1; i >= 0; i-- {
+		// Entries are taken from the right without splitting the line, since the client writes its left part.
+		for rest := lines[i]; rest != ""; {
+			hop := rest
+			if j := strings.LastIndexByte(rest, ','); j >= 0 {
+				rest, hop = rest[:j], rest[j+1:]
+			} else {
+				rest = ""
+			}
+			ip, ok := parseHop(strings.TrimSpace(hop))
+			if !ok {
+				return addr
+			}
+			addr = netip.AddrPortFrom(ip, 0).String()
+			if !t.trusted(ip) {
+				return addr
+			}
+		}
+	}
+	return addr
+}
+
+func (t *table) trusted(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	return slices.ContainsFunc(t.proxies, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+// parseHop reads one X-Forwarded-For entry, an address with or without a port.
+func parseHop(s string) (netip.Addr, bool) {
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return ip.Unmap(), true
+	}
+	ap, err := netip.ParseAddrPort(s)
+	return ap.Addr().Unmap(), err == nil
 }
 
 // BodyLimit sets the request body limit in bytes for every route, DefaultBodyLimit by default.
