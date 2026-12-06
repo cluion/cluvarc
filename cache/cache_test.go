@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -146,5 +147,198 @@ func TestRemember(t *testing.T) {
 	}
 	if _, err := cache.Remember(ctx, m, "chan", time.Minute, func(context.Context) (chan int, error) { return nil, nil }); err == nil {
 		t.Fatal("Remember should report values that cannot be encoded")
+	}
+}
+
+// result is what one Remember call returned.
+type result struct {
+	u   user
+	err error
+}
+
+// remember starts Remember in a goroutine and returns where its result arrives.
+func remember(ctx context.Context, s cache.Store, key string, fn func(context.Context) (user, error)) <-chan result {
+	out := make(chan result, 1)
+	go func() {
+		u, err := cache.Remember(ctx, s, key, time.Minute, fn)
+		out <- result{u, err}
+	}()
+	return out
+}
+
+func TestRememberMergesConcurrentMisses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		m, other := cache.NewMemory(), cache.NewMemory()
+		release := make(chan struct{})
+		var mu sync.Mutex
+		calls := map[string]int{}
+		load := func(name string) func(context.Context) (user, error) {
+			return func(context.Context) (user, error) {
+				mu.Lock()
+				calls[name]++
+				mu.Unlock()
+				<-release
+				return user{ID: 1, Name: name}, nil
+			}
+		}
+		var waits []<-chan result
+		for range 5 {
+			waits = append(waits, remember(ctx, m, "user:1", load("a")))
+		}
+		// Another key, or the same key in another store, is loaded on its own.
+		b, c := remember(ctx, m, "user:2", load("b")), remember(ctx, other, "user:1", load("c"))
+		synctest.Wait()
+		close(release)
+		for _, w := range waits {
+			if r := <-w; r.err != nil || r.u != (user{ID: 1, Name: "a"}) {
+				t.Errorf("merged Remember = %+v, %v", r.u, r.err)
+			}
+		}
+		if r, s := <-b, <-c; r.u.Name != "b" || s.u.Name != "c" {
+			t.Errorf("separate loads returned %q and %q, want b and c", r.u.Name, s.u.Name)
+		}
+		if calls["a"] != 1 || calls["b"] != 1 || calls["c"] != 1 {
+			t.Errorf("loads = %v, want one per key and store", calls)
+		}
+		// A finished load is not reused: once the entry is gone, the next miss loads again.
+		m.Delete(ctx, "user:1")
+		if r := <-remember(ctx, m, "user:1", load("d")); r.u.Name != "d" {
+			t.Errorf("Remember after Delete = %+v, %v; want a new load", r.u, r.err)
+		}
+	})
+}
+
+func TestRememberSharesErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		m := cache.NewMemory()
+		boom, release := errors.New("boom"), make(chan struct{})
+		first := remember(ctx, m, "k", func(context.Context) (user, error) { <-release; return user{}, boom })
+		synctest.Wait()
+		second := remember(ctx, m, "k", func(context.Context) (user, error) { return user{Name: "own"}, nil })
+		synctest.Wait()
+		close(release)
+		for _, w := range []<-chan result{first, second} {
+			if r := <-w; !errors.Is(r.err, boom) {
+				t.Errorf("Remember = %+v, %v; want the shared error", r.u, r.err)
+			}
+		}
+	})
+}
+
+func TestRememberWaitersLoadWhenTheLoaderGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := cache.NewMemory()
+		own := func(context.Context) (user, error) { return user{Name: "own"}, nil }
+
+		// The caller that loads is canceled: instead of getting its error, the waiting callers merge again and one of them loads.
+		ctx, cancel := context.WithCancel(context.Background())
+		first := remember(ctx, m, "canceled", func(ctx context.Context) (user, error) { <-ctx.Done(); return user{}, ctx.Err() })
+		synctest.Wait()
+		var loads atomic.Int64
+		counted := func(context.Context) (user, error) { return user{Name: strconv.FormatInt(loads.Add(1), 10)}, nil }
+		waiters := []<-chan result{remember(context.Background(), m, "canceled", counted), remember(context.Background(), m, "canceled", counted)}
+		synctest.Wait()
+		cancel()
+		if r := <-first; !errors.Is(r.err, context.Canceled) {
+			t.Errorf("canceled loader = %v, want context.Canceled", r.err)
+		}
+		for _, w := range waiters {
+			if r := <-w; r.err != nil || r.u.Name != "1" {
+				t.Errorf("waiter of a canceled loader = %+v, %v; want the one new load", r.u, r.err)
+			}
+		}
+		if n := loads.Load(); n != 1 {
+			t.Errorf("waiters of a canceled loader loaded %d times, want once", n)
+		}
+
+		// A loader that finishes despite its canceled ctx still shares its value.
+		ctx, cancel = context.WithCancel(context.Background())
+		first = remember(ctx, m, "finished", func(ctx context.Context) (user, error) { <-ctx.Done(); return user{Name: "a"}, nil })
+		synctest.Wait()
+		second := remember(context.Background(), m, "finished", own)
+		synctest.Wait()
+		cancel()
+		if r, s := <-first, <-second; r.u.Name != "a" || s.u.Name != "a" {
+			t.Errorf("a canceled loader that finished returned %+v and its waiter %+v, want both a", r, s)
+		}
+
+		// The loader panics: a waiting caller loads instead, and the key is not left waiting.
+		release := make(chan struct{})
+		panicked := make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			cache.Remember(context.Background(), m, "panics", time.Minute, func(context.Context) (user, error) { <-release; panic("boom") })
+		}()
+		synctest.Wait()
+		second = remember(context.Background(), m, "panics", own)
+		synctest.Wait()
+		close(release)
+		if p := <-panicked; p != "boom" {
+			t.Errorf("loader recovered %v, want its panic", p)
+		}
+		if r := <-second; r.err != nil || r.u.Name != "own" {
+			t.Errorf("waiter of a panicking loader = %+v, %v; want its own load", r.u, r.err)
+		}
+		m.Delete(context.Background(), "panics")
+		if r := <-remember(context.Background(), m, "panics", own); r.err != nil {
+			t.Errorf("Remember after a panic = %v", r.err)
+		}
+	})
+}
+
+func TestRememberWaiterStopsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := cache.NewMemory()
+		release := make(chan struct{})
+		first := remember(context.Background(), m, "k", func(context.Context) (user, error) { <-release; return user{Name: "a"}, nil })
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(context.Background())
+		second := remember(ctx, m, "k", func(context.Context) (user, error) { return user{Name: "own"}, nil })
+		synctest.Wait()
+		cancel()
+		if r := <-second; !errors.Is(r.err, context.Canceled) {
+			t.Errorf("canceled waiter = %+v, %v; want context.Canceled", r.u, r.err)
+		}
+		close(release)
+		if r := <-first; r.err != nil || r.u.Name != "a" {
+			t.Errorf("loader = %+v, %v", r.u, r.err)
+		}
+	})
+}
+
+func TestRememberWaiterOfAnotherType(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		m := cache.NewMemory()
+		release := make(chan struct{})
+		first := remember(ctx, m, "k", func(context.Context) (user, error) { <-release; return user{Name: "a"}, nil })
+		synctest.Wait()
+		second := make(chan int, 1)
+		go func() {
+			n, _ := cache.Remember(ctx, m, "k", time.Minute, func(context.Context) (int, error) { return 7, nil })
+			second <- n
+		}()
+		synctest.Wait()
+		close(release)
+		<-first
+		if n := <-second; n != 7 {
+			t.Errorf("waiter whose type the shared value does not decode into = %d, want its own load", n)
+		}
+	})
+}
+
+// sliceStore cannot be a map key, so Remember cannot merge its misses.
+type sliceStore struct {
+	*cache.Memory
+	tags []string
+}
+
+func TestRememberWithAStoreThatIsNotComparable(t *testing.T) {
+	s := sliceStore{cache.NewMemory(), nil}
+	u, err := cache.Remember(context.Background(), s, "k", time.Minute, func(context.Context) (user, error) { return user{Name: "a"}, nil })
+	if err != nil || u.Name != "a" {
+		t.Fatalf("Remember = %+v, %v", u, err)
 	}
 }
