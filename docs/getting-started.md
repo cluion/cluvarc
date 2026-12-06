@@ -207,6 +207,7 @@ router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
 ```
 
 - Form fields are read for POST, PUT and PATCH, from urlencoded and multipart bodies. A checked box sends `on`, which a bool takes as true, and an empty input leaves a number at zero.
+- An input with `form` tags takes forms only: a JSON request gets 415, even if the fields also have `json` tags. Give a JSON API a route of its own.
 - A value the field's type cannot take, such as `ten` for an `int`, fails the whole request with 400 before `Validate` runs, and the parse error is only logged, at debug level. To show it next to the field with the other errors, bind a `string` and check it in `Validate`.
 - Uploaded files stay in memory, within the router's body limit of 1 MiB, and `r.FormFile` reads them. Raise `web.BodyLimit` for larger uploads.
 - A template that fails halfway has already sent what it wrote. Render into a buffer first when that matters.
