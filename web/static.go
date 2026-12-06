@@ -16,6 +16,7 @@ import (
 // Directories are never listed, and paths with an element starting with a dot, such as .env, are never served.
 // A longer prefix takes its paths from a shorter one, so assets and the page around them can be served with different options.
 // A missing fsys root or Fallback file only gets a warning in the log, since a frontend may still be building; its paths get 404 until it exists.
+// http.ServeContent sends the files, so a range it cannot satisfy gets 416 in plain text and a failed precondition, such as If-Match, an empty 412, neither through RenderErrors.
 func (r *Router) Static(prefix string, fsys fs.FS, opts ...StaticOption) {
 	if fsys == nil {
 		r.fail(fmt.Errorf("web: static %q: nil file system", r.prefix+prefix))

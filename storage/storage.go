@@ -43,6 +43,11 @@ type Disk interface {
 //	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 //
 // To show such a file in the browser, such as an image, send Content-Security-Policy: sandbox in place of Content-Disposition.
+//
+// http.ServeContent writes the response itself.
+// It answers a range it cannot satisfy with 416 in plain text and a failed precondition, such as If-Match, with an empty 412, neither through web.RenderErrors.
+// It ignores read and write errors, so a download cut short by a failing disk or by the server's write timeout ends early and nothing is logged.
+// Give web.WriteTimeout enough time for the largest file at the slowest client's speed.
 type File interface {
 	io.ReadSeekCloser
 	Stat() (fs.FileInfo, error)
