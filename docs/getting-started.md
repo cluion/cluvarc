@@ -291,23 +291,14 @@ For production, `npm run build` writes the files to `public/app/`.
 Serve the app from Go:
 
 ```go
-router.Static("/app", os.DirFS("public/app"))
+router.Static("/app/assets", os.DirFS("public/app/assets"), web.CacheControl("public, max-age=31536000, immutable"))
+router.Static("/app", os.DirFS("public/app"), web.Fallback("index.html"), web.CacheControl("no-cache"))
 ```
 
-`Static` answers `/app/` with `index.html`.
-An app that routes on the client, such as with Vue Router's history mode, needs `index.html` for its other paths too, so that reloading `/app/events/5` works.
-Serve its assets with `Static` and every other path under `/app/` with `index.html` instead:
-
-```go
-router.Static("/app/assets", os.DirFS("public/app/assets"))
-router.Get("/app/{path...}", func(w http.ResponseWriter, r *http.Request) error {
-	w.Header().Set("Cache-Control", "no-cache") // a new release renames the assets it loads
-	http.ServeFileFS(w, r, os.DirFS("public/app"), "index.html")
-	return nil
-})
-```
-
-Files in Vite's own `web/public/` folder are copied next to `index.html`, where this route answers with the page; reference them from the code or `index.html` instead, so they are built into `assets/`.
+`Static` answers `/app/` with `index.html`, and `Fallback` answers the other paths that have no file with it too, so reloading `/app/events/5` works in an app that routes on the client, such as with Vue Router's history mode.
+A missing path whose last element has a dot, such as `/app/logo.png`, still gets 404.
+Vite puts a hash of the content in the names of the files it builds into `assets/`, so browsers may keep them for a year.
+`no-cache` makes browsers check `index.html` and the files next to it, such as those from Vite's `web/public/` folder, so they load a new release at once.
 
 ## Test
 

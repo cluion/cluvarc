@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"syscall"
 )
 
 // Static serves the files in fsys under prefix for GET and HEAD, with range and conditional request support.
 // A directory serves its index.html; a request for one without the final slash is redirected to add it, so links relative to the page work.
 // Directories are never listed, and paths with an element starting with a dot, such as .env, are never served.
-func (r *Router) Static(prefix string, fsys fs.FS) {
+// A longer prefix takes its paths from a shorter one, so assets and the page around them can be served with different options.
+func (r *Router) Static(prefix string, fsys fs.FS, opts ...StaticOption) {
 	if fsys == nil {
 		r.fail(fmt.Errorf("web: static %q: nil file system", r.prefix+prefix))
 		return
@@ -22,14 +24,54 @@ func (r *Router) Static(prefix string, fsys fs.FS) {
 		r.fail(fmt.Errorf("web: static prefix %q must start with / and must not end with /", prefix))
 		return
 	}
+	var s static
+	for _, opt := range opts {
+		if err := opt(&s); err != nil {
+			r.fail(fmt.Errorf("web: static %q: %w", r.prefix+prefix, err))
+			return
+		}
+	}
 	r.Get(prefix+"/{path...}", func(w http.ResponseWriter, req *http.Request) error {
-		return serveFile(w, req, fsys, req.PathValue("path"))
+		return s.serve(w, req, fsys, req.PathValue("path"))
 	})
+}
+
+// StaticOption configures Static.
+type StaticOption func(*static) error
+
+type static struct {
+	fallback, cacheControl string
+}
+
+// Fallback answers a request for a missing file with the file name in fsys, such as index.html for an app that routes on the client, so reloading one of its pages works.
+// A path whose last element has a dot, such as /assets/app.js, still gets 404, so a missing script or image is not answered with the page.
+func Fallback(name string) StaticOption {
+	return func(s *static) error {
+		if !fs.ValidPath(name) || name == "." || hidden(name) {
+			return fmt.Errorf("invalid fallback file %q", name)
+		}
+		s.fallback = name
+		return nil
+	}
+}
+
+// CacheControl sets the Cache-Control header of the files Static serves.
+// Use "no-cache" for pages, which browsers then check for a new release, and "public, max-age=31536000, immutable" for assets whose names change with their content.
+func CacheControl(value string) StaticOption {
+	return func(s *static) error {
+		if value == "" || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("invalid Cache-Control %q", value)
+		}
+		s.cacheControl = value
+		return nil
+	}
 }
 
 var errFileNotFound = NewError(http.StatusNotFound, "file not found")
 
-func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) error {
+func (s *static) serve(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) error {
+	// The request's last element decides, so /events/ falls back although its index.html has a dot.
+	fallback := s.fallback != "" && !strings.Contains(path.Base("/"+name), ".")
 	if name == "" || strings.HasSuffix(name, "/") {
 		name += "index.html"
 	}
@@ -37,7 +79,11 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 		return errFileNotFound
 	}
 	f, err := fsys.Open(name)
-	if errors.Is(err, fs.ErrNotExist) {
+	if missing(err) && fallback {
+		name = s.fallback
+		f, err = fsys.Open(name)
+	}
+	if missing(err) {
 		return errFileNotFound
 	}
 	if err != nil {
@@ -60,8 +106,16 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 	if !ok {
 		return fmt.Errorf("web: static file %q does not support seeking", name)
 	}
+	if s.cacheControl != "" {
+		w.Header().Set("Cache-Control", s.cacheControl)
+	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), content)
 	return nil
+}
+
+// missing reports whether err means there is no such file; os.DirFS reports a path under a file, such as app.css/x, as ENOTDIR.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func hidden(name string) bool {

@@ -24,8 +24,8 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.
   A test that calls the handler with `httptest.NewRecorder` has no server, so the panic reaches the test and the package's later tests do not run; test such handlers through `httptest.NewServer`.
 - A body limit is set for a router, a group or a typed route, not for one native route: give a native route a group of its own to raise its limit. `http.MaxBytesReader` in a handler can only lower it.
-- `Static` has no single-page app mode: an app that routes on the client needs a route of its own that returns `index.html`, as in [getting-started.md](getting-started.md#frontend).
-- `Static` sets no `Cache-Control`, so a browser may reuse an old `index.html` for a while after a release; set the header in a middleware or in the route that serves the page.
+- `Fallback` goes by the path alone: reloading a client route whose last element has a dot, such as `/app/users/ada.lovelace`, gets 404.
+- `Static` sends no `ETag`, and files from an `fs.FS` without modification times, such as `embed.FS`, get no `Last-Modified` either, so browsers download them again whenever `Cache-Control` makes them check.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
   With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped, so add `auth.Throttle`; behind a reverse proxy, set `TrustedProxies`, or every client shares the proxy's count.

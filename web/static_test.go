@@ -3,8 +3,13 @@ package web_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"go.cluion.com/cluvarc/web"
 )
 
 func TestStaticServesFilesSafely(t *testing.T) {
@@ -64,11 +69,62 @@ func TestStaticServesDirectoryIndex(t *testing.T) {
 	}
 }
 
-func TestStaticRegistrationErrors(t *testing.T) {
+func TestStaticFallbackAndCacheControl(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{"index.html": "page", "favicon.ico": "icon", "assets/app.js": "script"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const immutable = "public, max-age=31536000, immutable"
 	r, _ := newRouter()
-	r.Static("/assets/", fstest.MapFS{})
-	r.Static("/files", nil)
-	if _, err := r.Handler(); err == nil {
-		t.Fatal("Handler should reject a bad prefix and a nil file system")
+	r.Static("/app/assets", os.DirFS(filepath.Join(dir, "assets")), web.CacheControl(immutable))
+	r.Static("/app", os.DirFS(dir), web.Fallback("index.html"), web.CacheControl("no-cache"))
+	h := mustHandler(t, r)
+
+	for _, tt := range []struct {
+		target, body, cache string
+		status              int
+	}{
+		{"/app/", "page", "no-cache", 200},
+		{"/app/events/5", "page", "no-cache", 200},
+		{"/app/events/", "page", "no-cache", 200},
+		{"/app/index.html/x", "page", "no-cache", 200},
+		{"/app/favicon.ico", "icon", "no-cache", 200},
+		{"/app/assets/app.js", "script", immutable, 200},
+		// A missing asset, a path with a dot and a hidden path are not answered with the page.
+		{"/app/assets/missing.js", "", "", 404},
+		{"/app/assets/chunk", "", "", 404},
+		{"/app/assets/app.js/x", "", "", 404},
+		{"/app/missing.png", "", "", 404},
+		{"/app/.git/config", "", "", 404},
+	} {
+		rec := request(h, http.MethodGet, tt.target, "")
+		if rec.Code != tt.status || rec.Header().Get("Cache-Control") != tt.cache || (tt.status == 200 && rec.Body.String() != tt.body) {
+			t.Errorf("GET %s: status = %d, Cache-Control = %q, body = %q; want %d, %q, %q", tt.target, rec.Code, rec.Header().Get("Cache-Control"), rec.Body, tt.status, tt.cache, tt.body)
+		}
+	}
+	if rec := request(h, http.MethodGet, "/app/events/5", ""); !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("fallback Content-Type = %q, want text/html", rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestStaticRegistrationErrors(t *testing.T) {
+	for name, register := range map[string]func(r *web.Router){
+		"prefix":           func(r *web.Router) { r.Static("/assets/", fstest.MapFS{}) },
+		"file system":      func(r *web.Router) { r.Static("/files", nil) },
+		"fallback outside": func(r *web.Router) { r.Static("/app", fstest.MapFS{}, web.Fallback("../index.html")) },
+		"hidden fallback":  func(r *web.Router) { r.Static("/app", fstest.MapFS{}, web.Fallback(".index.html")) },
+		"empty cache":      func(r *web.Router) { r.Static("/app", fstest.MapFS{}, web.CacheControl("")) },
+		"newline in cache": func(r *web.Router) { r.Static("/app", fstest.MapFS{}, web.CacheControl("no-cache\r\nX-A: 1")) },
+	} {
+		r, _ := newRouter()
+		register(r)
+		if _, err := r.Handler(); err == nil || !strings.Contains(err.Error(), "web: static") {
+			t.Errorf("%s: Handler error = %v, want a web: static error", name, err)
+		}
 	}
 }
