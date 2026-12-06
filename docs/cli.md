@@ -53,9 +53,9 @@ Every file is in the module's package, next to `module.go`.
 Builds and runs the app, then rebuilds and restarts it when files change. Ctrl-C stops both.
 The app runs `serve` unless other arguments follow `--`. See [Getting started](getting-started.md#while-you-work) for what is watched.
 
-### `cluvarc test [--module name] [go test flags]`
+### `cluvarc test [--module name] [go test flags] [packages]`
 
-Runs `go test ./...`, or `go test ./modules/<name>/...` with `--module`. Other arguments are passed to `go test`.
+Runs `go test ./...`, or `go test ./modules/<name>/...` with `--module`. Other arguments are passed to `go test`; a package path that starts with `./` or `../` replaces `./...`.
 
 ### `cluvarc build [--app ./cmd/app] [--os os] [--arch arch] [--out release]`
 
@@ -94,14 +94,18 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `serve` | Runs the app until SIGINT or SIGTERM; the default when no command is given. |
 | `migrate up [module]` | Applies pending migrations, of every module or one. |
 | `migrate status` | Lists every migration and its state: `applied`, `pending`, `modified` (the up file changed after it was applied), `missing` (applied, but its file is gone) or `out-of-order` (pending, but older than an applied migration of its module). |
-| `migrate rollback <module> [n]` | Rolls back the module's last `n` migrations, 1 by default. |
+| `migrate rollback <module> [n]` | Rolls back the module's last `n` migrations, 1 by default. Modules roll back in the reverse of the order given to `migration.New`, so every module after this one must have no applied migrations left, whether or not it depends on this one. |
 | `route list` | Lists the routes, sorted by path. |
 | `queue work` | Runs only the queue worker. |
-| `queue failed [n]` | Lists the last `n` failed jobs, 20 by default, without their payloads. |
+| `queue list [n]` | Lists the next `n` pending and running jobs, 20 by default. |
+| `queue failed [n]` | Lists the last `n` failed jobs, 20 by default, with the first line of each error and without their payloads. |
+| `queue show <id>` | Shows one job with its payload and full error. |
 | `queue retry <id>` | Runs a failed job again with a fresh set of attempts. |
+| `queue forget <id>` | Deletes a failed job. |
+| `queue flush` | Deletes every failed job. |
 | `schedule run` | Runs only the scheduler. |
 
-A new project offers `serve`, `migrate` and `route list`. The queue and schedule commands exist when the app adds them, as `examples/api` does.
+A new project offers `serve`, `migrate` and `route list`. The queue and schedule commands exist when the app adds them, as `examples/api` does; [Background work](background.md) shows how.
 
 The commands are values of the `cli` package, listed in `bootstrap/app.go`:
 
@@ -123,6 +127,7 @@ commands := []cli.Command{
 `cli.App` runs an App that registers only some modules, so one binary can serve HTTP, run the worker or run the scheduler on different machines.
 Build those Apps with the same options as the main one, so settings such as the shutdown timeout apply to every process.
 A command of your own is a `cli.Command` with a name, its usage and a `Run` function; returning an error that wraps `cli.ErrUsage` exits with 2.
+`cluvarc` forwards only the commands in the table above, so run your own with `go run ./cmd/app <command>` during development.
 
 ## Common errors
 

@@ -22,7 +22,7 @@ cluvarc migrate up
 cluvarc dev
 ```
 
-`cluvarc dev` serves on `:8080`, and rebuilds and restarts the app when files change.
+`cluvarc dev` serves on `127.0.0.1:8080`, and rebuilds and restarts the app when files change.
 [Getting started](docs/getting-started.md) goes from here to a release running on a server.
 
 ## What it looks like
@@ -93,6 +93,7 @@ See the [command reference](docs/cli.md).
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Background work](docs/background.md): the queue, the scheduler and events
 - [Command reference](docs/cli.md)
 - [Known limitations](docs/limitations.md)
 - [Benchmarks](docs/benchmarks.md)

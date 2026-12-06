@@ -5,13 +5,13 @@ import (
 	"net/http/httptest"
 {{- if ne .DB "sqlite"}}
 	"os"
-{{- else}}
-	"path/filepath"
 {{- end}}
 	"strings"
 	"testing"
 
 	"go.cluion.com/cluvarc/config"
+	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/databasetest"
 
 	"{{.Module}}/bootstrap"
 )
@@ -19,13 +19,20 @@ import (
 func TestRoutes(t *testing.T) {
 	cfg := bootstrap.DefaultConfig()
 {{- if eq .DB "sqlite"}}
-	cfg.DatabaseURL = config.Secret("file:" + filepath.Join(t.TempDir(), "test.db"))
+	// Each test gets an empty file of its own; the default's pragmas, such as foreign keys, apply in tests too.
+	cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.SQLite, cfg.DatabaseURL.Reveal()))
 {{- else}}
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("set TEST_DATABASE_URL to a test database to run this test")
 	}
-	cfg.DatabaseURL = config.Secret(url)
+{{- if eq .DB "postgres"}}
+	// Each test gets an empty schema of its own, dropped when it ends.
+	cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.Postgres, url))
+{{- else}}
+	// Each test gets an empty database of its own, dropped when it ends.
+	cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.MySQL, url))
+{{- end}}
 {{- end}}
 	db, err := bootstrap.OpenDB(cfg)
 	if err != nil {

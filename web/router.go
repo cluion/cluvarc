@@ -28,6 +28,7 @@ type Router struct {
 
 type table struct {
 	log     *slog.Logger
+	render  ErrorRenderer
 	csrf    *http.CrossOriginProtection
 	maxBody int64
 	routes  []route
@@ -166,21 +167,21 @@ func (r *Router) Handler() (http.Handler, error) {
 	errs := slices.Clone(t.errs)
 	mux := http.NewServeMux()
 	for _, rt := range t.routes {
-		if err := register(mux, rt, t.log); err != nil {
+		if err := register(mux, rt, t); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	t.handler = rootHandler{mux: mux, log: t.log, csrf: t.csrf}
+	t.handler = rootHandler{mux: mux, t: t}
 	return t.handler, nil
 }
 
 // registeredAt matches the registration site that http.ServeMux adds to conflict messages; it always points inside this package.
 var registeredAt = regexp.MustCompile(` \(registered at [^)]*\)`)
 
-func register(mux *http.ServeMux, rt route, log *slog.Logger) (err error) {
+func register(mux *http.ServeMux, rt route, t *table) (err error) {
 	// http.ServeMux panics on invalid or conflicting patterns; report them as errors instead.
 	defer func() {
 		if p := recover(); p != nil {
@@ -188,10 +189,13 @@ func register(mux *http.ServeMux, rt route, log *slog.Logger) (err error) {
 		}
 	}()
 	h := rt.h
+	if t.render != nil {
+		h = recordReached(h)
+	}
 	for _, mw := range slices.Backward(rt.mws) {
 		h = mw(h)
 	}
-	mux.Handle(rt.method+" "+rt.path, endpoint{h: h, log: log})
+	mux.Handle(rt.method+" "+rt.path, endpoint{h: h, t: t})
 	return nil
 }
 

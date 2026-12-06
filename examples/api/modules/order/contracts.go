@@ -1,13 +1,9 @@
 package order
 
-import (
-	"context"
-
-	"go.cluion.com/cluvarc/database"
-)
+import "context"
 
 // UserReader is the user lookup that order needs; bootstrap passes in the implementation.
-// It takes an executor so the lookup can join the caller's transaction.
+// Called with a ctx that carries a transaction, the lookup takes part in it.
 type UserReader interface {
-	Exists(ctx context.Context, q database.Executor, id int64) (bool, error)
+	Exists(ctx context.Context, id int64) (bool, error)
 }

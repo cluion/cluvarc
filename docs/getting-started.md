@@ -22,10 +22,10 @@ cluvarc migrate up
 cluvarc dev
 ```
 
-`new` writes the project and runs `go mod tidy`.
+`new` writes the project and runs `go mod tidy`. Run `go mod tidy` again after you first import a framework package that needs another module, such as `password`.
 The project uses SQLite in `storage/app.db`; pass `--db postgres` or `--db mysql` to start with another database and set `DATABASE_URL`.
 
-`cluvarc dev` serves on `:8080`. Try it:
+`cluvarc dev` serves on `127.0.0.1:8080`, so only this machine can connect. Try it:
 
 ```sh
 curl http://127.0.0.1:8080/health
@@ -57,10 +57,11 @@ When something changes it runs `go build`; if the binary is different, it stops 
 
 - Only changed packages and the ones that import them are compiled again, so a rebuild usually takes under a second.
 - The running app keeps serving during the build. Requests fail for the moment between stopping the old process and starting the new one.
-- A build that fails is printed and the running app is left alone.
+- A build that fails is printed once, until its output changes, and the running app is left alone.
 - A change to the project's `.env` restarts the app, because configuration is read at startup.
 - Changes that do not alter the binary, such as frontend files or tests, do not restart it.
-- Hidden directories, `node_modules`, `vendor` and `testdata` at any depth, `storage` and `release` in the project root, and `_test.go` files are not watched.
+- Hidden directories, `node_modules`, `vendor` and `testdata` at any depth, `storage` and `release` in the project root, `_test.go` files and `*.log` files are not watched.
+  Every other change runs `go build`, so keep what the app writes, such as uploads and SQLite files, in `storage/`.
 
 Pass the app's own arguments after `--`, for example `cluvarc dev -- serve`.
 
@@ -89,7 +90,7 @@ cluvarc make model Invoice --module=billing
    ```
 
 2. Write the SQL in `modules/billing/migrations/<version>_create_invoices.up.sql` and `.down.sql`.
-   The version is the UTC time the file was made; keep it.
+   The version is the UTC time the file was made; keep it. `migrate up` refuses an up file that still holds only the comment `make` wrote.
 3. Call the controller's routes from the module: `func (m *Module) Routes(r *web.Router) { m.invoiceRoutes(r) }`.
 4. Check it:
 
@@ -102,6 +103,106 @@ cluvarc make model Invoice --module=billing
 
 Modules may import each other only through a contract package, `modules/<name>/<name>contract`.
 Only `bootstrap` and `cmd` import module implementations. `cluvarc module check` reports anything else.
+
+## Errors and transactions
+
+A handler returns an error, and the router writes the response:
+
+| Error | Response |
+| --- | --- |
+| `validation.Errors`, such as from an input's `Validate` method | 422 with the field errors |
+| `web.NewError(404, "invoice not found")`, or a `*web.Error` with an internal `Err` | Its status and detail; `Err` is logged, never sent |
+| A request body over the limit | 413 |
+| Anything else | 500 with no detail; the error is logged |
+
+Responses are RFC 9457 `application/problem+json`.
+For HTML pages, `web.RenderErrors` renders every error response, 404 and 405 included, and `web.Bind` gives a native handler the typed handlers' form and JSON binding.
+
+Writes that must succeed or fail together run in a transaction:
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := invoices.Insert(ctx, db, &inv); err != nil {
+		if database.IsUniqueViolation(err) {
+			return web.NewError(http.StatusConflict, "this invoice number is taken")
+		}
+		return err
+	}
+	return lines.Insert(ctx, db, &first)
+})
+```
+
+Everything that uses `db` with the `ctx` that `Transaction` passes takes part, including other modules' services and `queue` dispatches.
+A `Transaction` inside another runs as a savepoint, so its error, or a panic that the caller recovers, undoes only its own work.
+On PostgreSQL a failed statement makes the rest of the transaction fail until it is undone. To carry on after an error you expect, such as a unique violation, run that statement in a `Transaction` of its own inside the outer one.
+
+Under load, transactions that lock the same rows in a different order can deadlock, and the database ends one of them.
+MySQL then rolls back the whole transaction, even from inside a nested `Transaction`; the outer `Transaction` returns an error too, whatever its function decides.
+`MaxAttempts` runs the whole transaction again when it fails this way, as `database.IsRetryable` reports:
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	return reserve(ctx, req) // may run more than once
+}, database.MaxAttempts(5))
+```
+
+Only the outermost `Transaction` retries, so its function may run more than once: send mail and call other services after it returns, not inside it.
+Locking rows in the same order everywhere, such as by ID, makes deadlocks rarer.
+
+## HTML pages and forms
+
+A page that posts a form uses a native handler with `web.Bind` and `form` tags:
+
+```go
+type noteForm struct {
+	Title  string `form:"title"`
+	Pinned bool   `form:"pinned"`
+}
+
+func (in noteForm) Validate() error {
+	return validation.Check(validation.Field("title", in.Title, validation.Required))
+}
+
+router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
+	in, err := web.Bind[noteForm](r)
+	if verrs, ok := errors.AsType[validation.Errors](err); ok {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return pages.ExecuteTemplate(w, "new.html", map[string]any{"Form": in, "Errors": verrs.Map()})
+	}
+	if err != nil {
+		return err
+	}
+	// Save the note, then send the browser to a page it can reload.
+	http.Redirect(w, r, "/notes", http.StatusSeeOther)
+	return nil
+})
+```
+
+- Form fields are read for POST, PUT and PATCH, from urlencoded and multipart bodies. A checked box sends `on`, which a bool takes as true, and an empty input leaves a number at zero.
+- Uploaded files stay in memory, within the router's body limit of 1 MiB, and `r.FormFile` reads them. Raise `web.BodyLimit` for larger uploads.
+- A template that fails halfway has already sent what it wrote. Render into a buffer first when that matters.
+
+`web.RenderErrors` renders every error response, so pages get an HTML error page while an API keeps problem+json:
+
+```go
+router := web.NewRouter(log, web.RenderErrors(func(w http.ResponseWriter, r *http.Request, p web.Problem) error {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return web.WriteProblem(w, r, p)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(p.Status)
+	return pages.ExecuteTemplate(w, "error.html", p)
+}))
+```
+
+The renderer may also redirect, such as a 401 to the login page.
+
+Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
+
+- A request other than GET, HEAD and OPTIONS gets 403 when the browser's `Sec-Fetch-Site` header says it comes from another site or origin, including a sibling subdomain.
+- A browser that sends no `Sec-Fetch-Site` is checked by its `Origin` header against the request's `Host`, so a reverse proxy must pass the original `Host` on.
+- A request with neither header, such as from curl or another server, passes. The check protects the cookies of browser users, not an API that needs a token.
+- `web.TrustedOrigins` lets pages on other origins post.
 
 ## Frontend
 
@@ -136,8 +237,19 @@ cluvarc test --module billing   # go test ./modules/billing/...
 cluvarc test -race -run Notes   # other arguments go to go test
 ```
 
-The generated `bootstrap/app_test.go` runs the whole app on a temporary SQLite database.
-With PostgreSQL or MySQL it uses `TEST_DATABASE_URL` and is skipped when that is not set.
+The generated `bootstrap/app_test.go` runs the whole app on an empty database of its own, which `databasetest.URL` makes:
+
+```go
+url := os.Getenv("TEST_DATABASE_URL")
+if url == "" {
+	t.Skip("set TEST_DATABASE_URL to a test database to run this test")
+}
+cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.Postgres, url))
+```
+
+- With SQLite it is a file in the test's temporary directory.
+- With PostgreSQL it is a new schema, and with MySQL a new database, on the server that `TEST_DATABASE_URL` names; the test is skipped when that is not set. Its user needs the right to create and drop schemas or databases.
+- It is dropped when the test ends, so tests, and the packages that `go test` runs at the same time, never see each other's data. Call it in each test that needs a database, then run the migrations.
 
 ## Build and deploy
 
@@ -147,11 +259,13 @@ cluvarc build --os linux --arch amd64
 
 This writes `release/app` for the target platform and copies `public/`, if there is one, to `release/public`.
 The database drivers the project starts with are pure Go, so the binary needs no C libraries; a driver you add that uses cgo needs a C cross-compiler for other platforms.
+An app that loads time zones, such as for `scheduler.In`, needs the time zone database on the server. A minimal image such as `scratch`, or Alpine without its `tzdata` package, has none: add `import _ "time/tzdata"` to `cmd/app/main.go`, which builds it into the binary.
 
 On the server:
 
 1. Copy `release/` to the server.
 2. Set the environment variables from `.env.example`, such as `HTTP_ADDR` and `DATABASE_URL`. Keep secrets in the server's environment or secret store, not in the release.
+   The default `HTTP_ADDR` accepts local connections only, which suits a reverse proxy on the same host; in a container, or behind a proxy elsewhere, set `HTTP_ADDR=:8080`.
 3. With SQLite, the database is `storage/app.db` under the working directory: create `storage/` and keep it across deploys.
 4. Run the migrations, then the server:
 

@@ -199,6 +199,19 @@ func TestRefusesAnomalies(t *testing.T) {
 	}
 }
 
+func TestUpRefusesCommentOnlyMigrations(t *testing.T) {
+	db := dbtest.Open(t, database.SQLite)
+	m := newMigrator(t, db, users, source("order",
+		"20261205090000_create_orders.up.sql", "-- Write the SQL that applies create_orders.\n\n",
+		"20261205090000_create_orders.down.sql", "-- Write the SQL that reverts create_orders.\n",
+	))
+	_, err := m.Up(t.Context())
+	expectError(t, "Up", err, "order 20261205090000_create_orders has no SQL statements")
+	if tableExists(db, "users") {
+		t.Fatal("Up applied migrations before refusing")
+	}
+}
+
 func TestRollbackNeedsDownFile(t *testing.T) {
 	db := dbtest.Open(t, database.SQLite)
 	m := newMigrator(t, db, source("user", "20261205090000_create_users.up.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY);"))

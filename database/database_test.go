@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -333,18 +335,22 @@ var errBoom = errors.New("boom")
 func TestTransaction(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
-		err := db.Transaction(ctx, func(tx *database.Tx) error {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
 			v := sample{Name: "committed", Created: created}
-			insert(t, tx, &v)
-			_, err := samples.Find(ctx, tx, v.ID)
+			if err := samples.Insert(ctx, db, &v); err != nil {
+				return err
+			}
+			_, err := samples.Find(ctx, db, v.ID)
 			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		err = db.Transaction(ctx, func(tx *database.Tx) error {
-			insert(t, tx, &sample{Name: "rolled back", Created: created})
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if err := samples.Insert(ctx, db, &sample{Name: "rolled back", Created: created}); err != nil {
+				return err
+			}
 			return errBoom
 		})
 		if !errors.Is(err, errBoom) {
@@ -357,8 +363,10 @@ func TestTransaction(t *testing.T) {
 					t.Fatalf("recovered %v, want the panic to propagate", p)
 				}
 			}()
-			db.Transaction(ctx, func(tx *database.Tx) error {
-				insert(t, tx, &sample{Name: "panicked", Created: created})
+			db.Transaction(ctx, func(ctx context.Context) error {
+				if err := samples.Insert(ctx, db, &sample{Name: "panicked", Created: created}); err != nil {
+					t.Error(err)
+				}
 				panic(errBoom)
 			})
 		}()
@@ -367,8 +375,8 @@ func TestTransaction(t *testing.T) {
 		exited := make(chan struct{})
 		go func() {
 			defer close(exited)
-			db.Transaction(ctx, func(tx *database.Tx) error {
-				if err := samples.Insert(ctx, tx, &sample{Name: "exited", Created: created}); err != nil {
+			db.Transaction(ctx, func(ctx context.Context) error {
+				if err := samples.Insert(ctx, db, &sample{Name: "exited", Created: created}); err != nil {
 					t.Error(err)
 				}
 				runtime.Goexit()
@@ -383,6 +391,108 @@ func TestTransaction(t *testing.T) {
 		rows, err := samples.Query(db).All(ctx)
 		if err != nil || len(rows) != 1 || rows[0].Name != "committed" {
 			t.Fatalf("rows = %+v, %v; want only the committed row", rows, err)
+		}
+	})
+}
+
+func TestTransactionUsesTheOneConnectionItHolds(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		// With one connection, a query that left the transaction would wait for the connection the transaction holds.
+		db.SetMaxOpenConns(1)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if err := samples.Insert(ctx, db, &sample{Name: "inside", Created: created}); err != nil {
+				return err
+			}
+			if n, err := samples.Query(db).Count(ctx); err != nil || n != 1 {
+				return fmt.Errorf("count in the transaction = %d, %v", n, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// After fn returns, its ctx no longer works, so a leak shows up as an error instead of writes outside the transaction.
+		var leaked context.Context
+		if err := db.Transaction(ctx, func(ctx context.Context) error { leaked = ctx; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := samples.Insert(leaked, db, &sample{Name: "late", Created: created}); !errors.Is(err, sql.ErrTxDone) {
+			t.Fatalf("insert with an ended transaction's ctx = %v, want sql.ErrTxDone", err)
+		}
+	})
+}
+
+func TestNestedTransactionsUseSavepoints(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		names := func(ctx context.Context) []string {
+			rows, err := samples.Query(db).OrderBy("id", database.Asc).All(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, r := range rows {
+				out = append(out, r.Name)
+			}
+			return out
+		}
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			insert := func(ctx context.Context, name string) error {
+				return samples.Insert(ctx, db, &sample{Name: name, Created: created})
+			}
+			if err := insert(ctx, "outer"); err != nil {
+				return err
+			}
+			if err := db.Transaction(ctx, func(ctx context.Context) error { return insert(ctx, "kept") }); err != nil {
+				return err
+			}
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := insert(ctx, "nested"); err != nil {
+					return err
+				}
+				return db.Transaction(ctx, func(ctx context.Context) error { return insert(ctx, "nested deeper") })
+			})
+			if err != nil {
+				return err
+			}
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				if err := insert(ctx, "failed"); err != nil {
+					return err
+				}
+				return errBoom
+			})
+			if !errors.Is(err, errBoom) {
+				return fmt.Errorf("inner Transaction = %v, want errBoom", err)
+			}
+			// A failed statement leaves a PostgreSQL transaction unusable until the savepoint is rolled back.
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				return samples.Insert(ctx, db, &sample{ID: 1, Name: "duplicate", Created: created})
+			})
+			if !database.IsUniqueViolation(err) {
+				return fmt.Errorf("duplicate insert = %v, want a unique violation", err)
+			}
+			// A panic that the caller recovers undoes the savepoint's work and leaves the transaction usable.
+			func() {
+				defer func() { _ = recover() }()
+				_ = db.Transaction(ctx, func(ctx context.Context) error {
+					if err := insert(ctx, "panicked"); err != nil {
+						return err
+					}
+					panic("boom")
+				})
+			}()
+			if got := names(ctx); !slices.Equal(got, []string{"outer", "kept", "nested", "nested deeper"}) {
+				return fmt.Errorf("rows inside = %v", got)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(ctx); !slices.Equal(got, []string{"outer", "kept", "nested", "nested deeper"}) {
+			t.Fatalf("committed rows = %v", got)
 		}
 	})
 }
@@ -411,4 +521,99 @@ func TestModuleLifecycle(t *testing.T) {
 	if err := database.New(sqlDB, database.Postgres).Start(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "database: ping: ") {
 		t.Fatalf("Start = %v, want a ping error", err)
 	}
+}
+
+func TestFailedSavepointEndsTheTransaction(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		insert := func(ctx context.Context, name string) error {
+			return samples.Insert(ctx, db, &sample{Name: name, Created: created})
+		}
+		// The outer function ignores the savepoint's error, then returns nil or the error of its next query.
+		for _, returnsAfter := range []bool{false, true} {
+			var after error
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := insert(ctx, "before"); err != nil {
+					return err
+				}
+				// Stands in for a MySQL deadlock, after which the server has rolled back the whole transaction.
+				_ = db.Transaction(ctx, func(ctx context.Context) error {
+					if _, err := db.ExecContext(ctx, "ROLLBACK"); err != nil {
+						return err
+					}
+					return errBoom
+				})
+				after = insert(ctx, "after")
+				if returnsAfter {
+					return after
+				}
+				return nil
+			})
+			if !errors.Is(err, errBoom) {
+				t.Fatalf("Transaction = %v, want the failed savepoint's cause", err)
+			}
+			if !errors.Is(after, sql.ErrTxDone) {
+				t.Fatalf("insert after the failed savepoint = %v, want sql.ErrTxDone", after)
+			}
+			if rows, err := samples.Query(db).All(ctx); err != nil || len(rows) != 0 {
+				t.Fatalf("rows = %+v, %v; want none committed", rows, err)
+			}
+		}
+	})
+}
+
+func TestRetriesTransactionsThatLoseADeadlock(t *testing.T) {
+	dbtest.Run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		dbtest.Exec(t, db, "CREATE TABLE dl_counters (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)")
+		dbtest.Exec(t, db, "INSERT INTO dl_counters (id, n) VALUES (1, 0)")
+		if err := db.Transaction(ctx, func(context.Context) error { return nil }, database.MaxAttempts(0)); err == nil {
+			t.Fatal("MaxAttempts(0) was accepted")
+		}
+		// Both transactions read the row under a shared lock, then update it, so neither can go on until the other gives way.
+		read := "SELECT n FROM dl_counters WHERE id = 1"
+		if db.Dialect() != database.SQLite {
+			read += " FOR SHARE"
+		}
+		for _, attempts := range []int{1, 2} {
+			dbtest.Exec(t, db, "UPDATE dl_counters SET n = 0")
+			var read2, done sync.WaitGroup
+			read2.Add(2)
+			errs, runs := make([]error, 2), make([]int, 2)
+			for i := range 2 {
+				done.Go(func() {
+					errs[i] = db.Transaction(ctx, func(ctx context.Context) error {
+						runs[i]++
+						var n int64
+						err := db.QueryRowContext(ctx, read).Scan(&n)
+						if runs[i] == 1 {
+							read2.Done()
+							read2.Wait()
+						}
+						if err != nil {
+							return err
+						}
+						_, err = db.ExecContext(ctx, "UPDATE dl_counters SET n = n + 1 WHERE id = 1")
+						return err
+					}, database.MaxAttempts(attempts))
+				})
+			}
+			done.Wait()
+			var n int64
+			if err := db.QueryRowContext(ctx, "SELECT n FROM dl_counters WHERE id = 1").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			failed := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return err == nil })
+			switch attempts {
+			case 1:
+				if len(failed) != 1 || !database.IsRetryable(failed[0]) || n != 1 {
+					t.Fatalf("without retries: errors %v, n = %d; want one retryable error and n = 1", errs, n)
+				}
+			case 2:
+				if len(failed) != 0 || n != 2 || runs[0]+runs[1] != 3 {
+					t.Fatalf("with 2 attempts: errors %v, runs %v, n = %d; want no errors, 3 runs and n = 2", errs, runs, n)
+				}
+			}
+		}
+	})
 }

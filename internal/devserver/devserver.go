@@ -5,6 +5,7 @@
 package devserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -108,6 +109,7 @@ type dev struct {
 	o        Options
 	bin      string
 	sum      [sha256.Size]byte
+	failure  []byte // output of the last build if it failed
 	proc     *exec.Cmd
 	done     chan struct{} // closed when proc exits
 	stopping *atomic.Bool  // set when the tool stops proc, so its exit is not reported
@@ -126,7 +128,11 @@ func (d *dev) rebuild(ctx context.Context, files map[string]stamp, force bool) b
 		return false
 	}
 	if err != nil {
-		fmt.Fprintf(d.o.Log, "cluvarc dev: build failed; the running app was not changed\n%s", out)
+		// The same failure again is not printed, so output written into the project cannot keep triggering builds.
+		if !bytes.Equal(out, d.failure) {
+			fmt.Fprintf(d.o.Log, "cluvarc dev: build failed; the running app was not changed\n%s", out)
+		}
+		d.failure = out
 		return false
 	}
 	if now, err := snapshot(d.o.Dir); err != nil || !maps.Equal(now, files) {
@@ -139,8 +145,13 @@ func (d *dev) rebuild(ctx context.Context, files map[string]stamp, force bool) b
 		return false
 	}
 	sum := sha256.Sum256(b)
+	fixed := d.failure != nil
+	d.failure = nil
 	if sum == d.sum && d.running() && !force {
 		os.Remove(next)
+		if fixed {
+			fmt.Fprintln(d.o.Log, "cluvarc dev: build fixed; the running app is unchanged")
+		}
 		return true
 	}
 	d.stop()
@@ -219,7 +230,7 @@ var (
 )
 
 // snapshot returns the watched files under dir, by slash-separated relative path.
-// Tests and directories whose names start with a dot are skipped, but files such as .env are watched.
+// Tests, logs and directories whose names start with a dot are skipped, but files such as .env are watched.
 func snapshot(dir string) (map[string]stamp, error) {
 	files := map[string]stamp{}
 	err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
@@ -241,7 +252,7 @@ func snapshot(dir string) (map[string]stamp, error) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(name, "_test.go") {
+		if strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, ".log") {
 			return nil
 		}
 		info, err := e.Info()

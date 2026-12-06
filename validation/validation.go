@@ -23,6 +23,17 @@ func (e Errors) Error() string {
 	return "validation: " + strings.Join(msgs, "; ")
 }
 
+// Map returns each field's first message, keyed by field name, for a form that shows one message next to each input.
+func (e Errors) Map() map[string]string {
+	m := make(map[string]string, len(e))
+	for _, f := range e {
+		if _, ok := m[f.Field]; !ok {
+			m[f.Field] = f.Message
+		}
+	}
+	return m
+}
+
 // Field checks v against rules in order, stops at the first failure, and returns nil when v is valid.
 func Field[T any](name string, v T, rules ...Rule[T]) *FieldError {
 	for _, rule := range rules {

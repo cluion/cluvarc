@@ -1,0 +1,172 @@
+# Background work
+
+Cluvarc runs work outside requests in three ways:
+
+- the queue, for jobs stored in the database and retried when they fail;
+- the scheduler, for tasks that run at set times;
+- events, for listeners that react in the same goroutine to something another module did.
+
+[`examples/api`](../examples/api) uses all three; this page shows how they fit together.
+
+## Jobs
+
+Declare a job once, at package level, with the type of its payload:
+
+```go
+// SendWelcome mails a new user; its payload is stored as JSON.
+var SendWelcome = queue.MustJob[Welcome]("user.send_welcome", queue.MaxAttempts(5), queue.Timeout(30*time.Second))
+
+type Welcome struct {
+	UserID int64 `json:"user_id"`
+}
+```
+
+The name is stored with every job, so keep it stable.
+By default, a job runs at most 3 times. The first retry waits 10 seconds, and each later retry waits twice as long, up to an hour. One attempt may run for 1 minute.
+
+Dispatch a job with the database it is stored in:
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := users.Insert(ctx, db, &u); err != nil {
+		return err
+	}
+	return SendWelcome.Dispatch(ctx, db, Welcome{UserID: u.ID})
+})
+```
+
+Inside a transaction, the job is stored only if the transaction commits.
+`queue.Delay(d)` makes the job wait before it runs.
+
+Delivery is at least once.
+A job can run again after a crash, or when its outcome cannot be recorded.
+Make handlers safe to repeat.
+
+## Running jobs
+
+A worker runs the jobs it has handlers for.
+Its table comes from `queue.Migrations`, which goes first in the migrator:
+
+```go
+worker := queue.NewWorker(db, log, queue.Concurrency(4))
+queue.Handle(worker, user.SendWelcome, users.SendWelcome)
+
+migrator, err := migration.New(db, queue.Migrations(db.Dialect()), users.Migrations())
+```
+
+Register the worker in the App after the database, so it stops before the database does.
+To run the worker in a process of its own, give it an App and a command:
+
+```go
+workerApp := cluvarc.New(opts...)
+if err := workerApp.Register(db, worker); err != nil {
+	return nil, err
+}
+commands = append(commands, cli.App("queue work", "run queued jobs only", workerApp), cli.Queue(db))
+```
+
+When no job is ready, the worker looks again after its poll interval, 1 second by default; `queue.PollInterval` changes it.
+
+### Inside a handler
+
+A handler gets the payload and a context:
+
+```go
+func (m *Module) SendWelcome(ctx context.Context, w Welcome) error {
+	job, _ := queue.JobFrom(ctx) // ID, name, attempt and maximum attempts
+	m.log.InfoContext(ctx, "sending welcome mail", "user_id", w.UserID)
+	...
+}
+```
+
+Records logged with `ctx` carry `job`, `job_id` and `attempt`.
+When the timeout passes, `ctx` is canceled.
+
+A test can call a handler without a worker, with a `ctx` from `queue.WithJob`:
+
+```go
+ctx := queue.WithJob(t.Context(), queue.RunningJob{ID: 1, Name: "users.welcome", Attempt: 3, MaxAttempts: 3})
+err := m.SendWelcome(ctx, Welcome{UserID: 1})
+```
+
+A handler's result decides what happens next:
+
+| Result | What happens |
+| --- | --- |
+| `nil` | The job is deleted. |
+| An error | The job is retried after the backoff, or marked failed after its last attempt. |
+| An error wrapped with `queue.Permanent` | The job is marked failed now. |
+| A panic | Like an error; the stack trace is kept with the job. |
+
+A payload that no longer decodes, such as after a field changed type, fails at once.
+A renamed or removed field decodes as its zero value without an error, so change payloads by adding fields.
+
+### Shutdown
+
+On SIGINT or SIGTERM, the worker takes no new jobs and cancels the context of those running.
+
+- A job that stops with an error before `SHUTDOWN_TIMEOUT` goes back to pending without using an attempt; one that finishes is deleted as usual.
+- A job still running after `SHUTDOWN_TIMEOUT` keeps its reservation until its timeout plus 1 minute has passed. Then another worker takes it over, which uses an attempt.
+- If that takeover would exceed the job's attempts, the job fails with "worker stopped before the job finished". A `MaxAttempts(1)` job therefore fails on any crash.
+
+### Looking at the queue
+
+| Command | What it does |
+| --- | --- |
+| `queue list [n]` | The next pending and running jobs. |
+| `queue failed [n]` | The last failed jobs, with the first line of each error. |
+| `queue show <id>` | One job with its payload and full error. |
+| `queue retry <id>` | Runs a failed job again with fresh attempts. |
+| `queue forget <id>` | Deletes a failed job. |
+| `queue flush` | Deletes every failed job. |
+
+A job that stays pending long after it became available may have a name no worker handles, such as after a job was renamed.
+The same functions exist in Go: `queue.Queued`, `queue.Failed`, `queue.Get`, `queue.Retry`, `queue.Forget` and `queue.Flush`.
+
+## Scheduled tasks
+
+```go
+tasks := scheduler.New(log, scheduler.In(taipei))
+tasks.Cron("report.hourly", "0 * * * *", reports.Hourly)
+tasks.Daily("auth.prune_sessions", "03:00", sessions.Prune)
+tasks.Every("cache.refresh", 5*time.Minute, cache.Refresh)
+```
+
+Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone.
+
+The scheduler works as follows:
+
+- Cron and daily times use UTC unless `scheduler.In` sets a time zone.
+- Cron expressions have five fields: minute, hour, day of month, month and day of week.
+  - A field holds numbers, `*`, ranges such as `1-5`, lists such as `1,15` and steps such as `*/10`. Names such as `MON` and shorthands such as `@daily` are not supported.
+  - In the day of week, both 0 and 7 mean Sunday.
+  - When both day fields are restricted, a day that matches either one runs, as in Vixie cron.
+- A run that would start while the task's previous run is still going is skipped with a warning.
+- Records logged with the task's `ctx` carry `task`.
+- Every process that runs the scheduler runs every task, so run one scheduler process however many replicas serve HTTP.
+- On shutdown, running tasks see their context canceled; that is logged at info level, not as a failure.
+
+## Events
+
+Events tell other modules that something happened, without a dependency on them:
+
+```go
+bus := events.NewBus()
+events.Listen(bus, home.UserCreated) // func(ctx context.Context, e usercontract.Created) error
+...
+err := events.Publish(ctx, bus, usercontract.Created{UserID: u.ID})
+```
+
+`Publish` runs the listeners one after another, in the caller's goroutine and with the caller's `ctx`, and returns their errors joined.
+A listener that fails or panics does not stop the others.
+
+Where to publish:
+
+- Inside a transaction, listeners that write through the same `database.DB` take part in it and are undone with it.
+- Listeners that act outside the database, such as by sending mail, are not undone. Publish after the commit when listeners do that, or have the listener dispatch a job, which commits with the transaction.
+- Once the data is committed, log the error from `Publish` instead of returning it. Returned from a job handler, it would run the job, and repeat its work, again.
+
+## SQLite
+
+Keep `_pragma=busy_timeout(5000)` in the DSN, as the project template does, so workers wait for the database lock instead of failing.
+With SQLite, run one worker process; PostgreSQL and MySQL take several.

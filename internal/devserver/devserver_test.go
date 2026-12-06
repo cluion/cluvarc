@@ -144,11 +144,27 @@ func TestRebuildRestartsOnlyWhenNeeded(t *testing.T) {
 		t.Fatal("a forced rebuild did not restart the app")
 	}
 	waitBody(t, addr, "v1")
+
+	// A failure is printed once however often it repeats, and its fix is reported even when the app stays as it was.
+	running := d.proc
+	write(t, dir, "main.go", "package main\n\nfunc main() {")
+	files, _ = snapshot(dir)
+	d.rebuild(t.Context(), files, false)
+	d.rebuild(t.Context(), files, false)
+	if n := strings.Count(log.String(), "build failed"); n != 1 {
+		t.Fatalf("build failure printed %d times, want once", n)
+	}
+	write(t, dir, "main.go", strings.Replace(server, "VERSION", "v1", 1))
+	files, _ = snapshot(dir)
+	d.rebuild(t.Context(), files, false)
+	if d.proc != running || !strings.Contains(log.String(), "build fixed") {
+		t.Fatalf("after the fix: restarted = %v, log %q; want the same app and a note", d.proc != running, log.String())
+	}
 }
 
 func TestSnapshotSkipsTestsAndToolDirectories(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"main.go", "main_test.go", ".env", "modules/app/migrations/1_a.up.sql", ".git/HEAD", "node_modules/x/index.js", "web/node_modules/y/index.js", "storage/app.db", "modules/storage/module.go", "web/src/App.vue", "volume/data"} {
+	for _, name := range []string{"main.go", "main_test.go", ".env", "modules/app/migrations/1_a.up.sql", ".git/HEAD", "node_modules/x/index.js", "web/node_modules/y/index.js", "storage/app.db", "modules/storage/module.go", "web/src/App.vue", "logs/dev.log", "volume/data"} {
 		write(t, dir, name, "x")
 	}
 	want := []string{".env", "main.go", "modules/app/migrations/1_a.up.sql", "modules/storage/module.go", "web/src/App.vue"}

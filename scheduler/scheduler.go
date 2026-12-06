@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.cluion.com/cluvarc"
+	"go.cluion.com/cluvarc/logging"
 )
 
 // Scheduler is a module whose Run starts each task at its scheduled times until ctx is canceled.
@@ -38,7 +39,7 @@ type Option func(*Scheduler)
 // In sets the time zone for cron and daily schedules, UTC by default.
 func In(loc *time.Location) Option { return func(s *Scheduler) { s.loc = loc } }
 
-// New creates a scheduler; log receives task failures and skipped runs.
+// New creates a scheduler; log receives each task's first run time at start, task failures and skipped runs.
 // Setup errors are reported by Start.
 func New(log *slog.Logger, opts ...Option) *Scheduler {
 	if log == nil {
@@ -123,9 +124,13 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	due := make([]time.Time, len(s.tasks))
 	for i, t := range s.tasks {
 		due[i] = t.sched.next(now)
+		s.log.InfoContext(ctx, "scheduler: task scheduled", "task", t.name, "next", due[i])
 	}
 	var running sync.WaitGroup
-	defer running.Wait()
+	defer func() {
+		running.Wait()
+		s.log.InfoContext(ctx, "scheduler: stopped")
+	}()
 	for {
 		first := due[0]
 		for _, d := range due[1:] {
@@ -160,7 +165,14 @@ func (s *Scheduler) start(ctx context.Context, running *sync.WaitGroup, t *task)
 	}
 	running.Go(func() {
 		defer t.running.Store(false)
-		if err := call(ctx, t); err != nil {
+		// Records the task logs with its ctx carry its name, as a job handler's carry the job's.
+		err := call(logging.With(ctx, slog.String("task", t.name)), t)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			// Shutdown canceled it, which happens on every deploy and is no failure.
+			s.log.InfoContext(ctx, "scheduler: task interrupted by shutdown", "task", t.name, "error", err)
+		default:
 			s.log.ErrorContext(ctx, "scheduler: task failed", "task", t.name, "error", err)
 		}
 	})

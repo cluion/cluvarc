@@ -1,7 +1,12 @@
 package web_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -259,13 +264,14 @@ func TestRequestIDIsSentAndLogged(t *testing.T) {
 	}
 }
 
-func TestErrorAfterResponseStartedIsOnlyLogged(t *testing.T) {
+func TestErrorAfterResponseStartedClosesTheConnection(t *testing.T) {
 	tests := map[string]web.Handler{
 		"write": func(w http.ResponseWriter, r *http.Request) error {
 			_, _ = w.Write([]byte("partial"))
 			return errors.New("late failure")
 		},
 		"flush": func(w http.ResponseWriter, r *http.Request) error {
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 64<<10))
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				return err
 			}
@@ -276,15 +282,82 @@ func TestErrorAfterResponseStartedIsOnlyLogged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, logs := newRouter()
 			r.Get("/", h)
-			rec := httptest.NewRecorder()
-			mustHandler(t, r).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "title") {
-				t.Fatalf("status = %d, body = %q; the error response must not follow content", rec.Code, rec.Body)
+			srv := httptest.NewServer(mustHandler(t, r))
+			defer srv.Close()
+			resp, err := srv.Client().Get(srv.URL)
+			if err == nil {
+				_, err = io.ReadAll(resp.Body)
+				resp.Body.Close()
 			}
-			if !strings.Contains(logs.String(), "late failure") {
-				t.Fatalf("log = %q, want the late error", logs)
+			if err == nil {
+				t.Fatal("the client read a complete response although the handler failed")
+			}
+			if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "late failure") {
+				t.Fatalf("log = %q, want the late error at error level", logs)
 			}
 		})
+	}
+}
+
+func TestClientErrorCauseIsLoggedAtDebug(t *testing.T) {
+	logs := &logBuffer{}
+	r := web.NewRouter(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r.Get("/", func(http.ResponseWriter, *http.Request) error {
+		return &web.Error{Status: http.StatusConflict, Detail: "taken", Err: errors.New("unique violation")}
+	})
+	if rec := request(mustHandler(t, r), http.MethodGet, "/", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rec.Code)
+	}
+	if !strings.Contains(logs.String(), "level=DEBUG") || !strings.Contains(logs.String(), "unique violation") {
+		t.Fatalf("log = %q, want the cause at debug level", logs)
+	}
+}
+
+func TestErrorResponseDropsContentHeaders(t *testing.T) {
+	r, _ := newRouter()
+	r.Use(func(next web.Handler) web.Handler {
+		return func(w http.ResponseWriter, req *http.Request) error {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("X-Frame-Options", "DENY")
+			return next(w, req)
+		}
+	})
+	r.Get("/", func(w http.ResponseWriter, _ *http.Request) error {
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Sat, 05 Dec 2026 00:00:00 GMT")
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", "12345")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Disposition", `attachment; filename="a.png"`)
+		return web.NewError(http.StatusNotFound, "gone")
+	})
+	rec := request(mustHandler(t, r), http.MethodGet, "/", "")
+	for _, name := range []string{"Cache-Control", "ETag", "Last-Modified", "Content-Length", "Content-Encoding", "Content-Disposition"} {
+		if v := rec.Header().Get(name); v != "" {
+			t.Errorf("%s = %q on a 404", name, v)
+		}
+	}
+	if p := decodeProblem(t, rec); p.Detail != "gone" {
+		t.Errorf("problem = %+v, want detail gone", p)
+	}
+	if rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Error("other headers set by middleware must stay")
+	}
+}
+
+func TestRendererThatFlushedGetsNoProblemAppended(t *testing.T) {
+	render := func(w http.ResponseWriter, _ *http.Request, p web.Problem) error {
+		w.Header().Set("Content-Type", "text/html")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return err
+		}
+		return errors.New("template failed after flushing")
+	}
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.RenderErrors(render))
+	r.Get("/", func(http.ResponseWriter, *http.Request) error { return web.NewError(http.StatusNotFound, "gone") })
+	rec := request(mustHandler(t, r), http.MethodGet, "/", "")
+	if rec.Body.Len() != 0 {
+		t.Fatalf("body = %q, want nothing after the renderer flushed", rec.Body)
 	}
 }
 
@@ -298,4 +371,67 @@ func TestJSONEncodingErrorLeavesResponseUntouched(t *testing.T) {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
 	decodeProblem(t, rec)
+}
+
+func TestRenderErrorsCoversEveryErrorResponse(t *testing.T) {
+	type userKey struct{}
+	render := func(w http.ResponseWriter, r *http.Request, p web.Problem) error {
+		user, _ := r.Context().Value(userKey{}).(string)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(p.Status)
+		_, err := fmt.Fprintf(w, "<p>%d|%s|%s</p>", p.Status, p.Detail, user)
+		return err
+	}
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.RenderErrors(render))
+	r.Use(func(next web.Handler) web.Handler {
+		return func(w http.ResponseWriter, req *http.Request) error {
+			return next(w, req.WithContext(context.WithValue(req.Context(), userKey{}, "ada")))
+		}
+	})
+	r.Get("/forbidden", func(http.ResponseWriter, *http.Request) error { return web.NewError(http.StatusForbidden, "not yours") })
+	r.Get("/panic", func(http.ResponseWriter, *http.Request) error { panic("bug") })
+	r.Post("/form", func(http.ResponseWriter, *http.Request) error { return nil })
+	h := mustHandler(t, r)
+	crossSite := httptest.NewRequest(http.MethodPost, "/form", nil)
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	for _, tt := range []struct {
+		req  *http.Request
+		code int
+		body string
+	}{
+		{httptest.NewRequest(http.MethodGet, "/forbidden", nil), 403, "<p>403|not yours|ada</p>"},
+		{httptest.NewRequest(http.MethodGet, "/panic", nil), 500, "<p>500||ada</p>"},
+		{httptest.NewRequest(http.MethodGet, "/missing", nil), 404, "<p>404||</p>"},
+		{httptest.NewRequest(http.MethodDelete, "/forbidden", nil), 405, "<p>405||</p>"},
+		{crossSite, 403, "<p>403|cross-origin request rejected|</p>"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, tt.req)
+		if rec.Code != tt.code || rec.Body.String() != tt.body || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Errorf("%s %s = %d %q (%s), want %d %q", tt.req.Method, tt.req.URL.Path, rec.Code, rec.Body, rec.Header().Get("Content-Type"), tt.code, tt.body)
+		}
+		if tt.code == 405 && rec.Header().Get("Allow") == "" {
+			t.Error("405 lost its Allow header")
+		}
+	}
+}
+
+func TestFailedRendererFallsBackToProblem(t *testing.T) {
+	for name, render := range map[string]web.ErrorRenderer{
+		"error":   func(http.ResponseWriter, *http.Request, web.Problem) error { return errors.New("template missing") },
+		"nothing": func(http.ResponseWriter, *http.Request, web.Problem) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := &logBuffer{}
+			r := web.NewRouter(slog.New(slog.NewTextHandler(logs, nil)), web.RenderErrors(render))
+			r.Get("/", func(http.ResponseWriter, *http.Request) error { return web.NewError(http.StatusNotFound, "gone") })
+			rec := request(mustHandler(t, r), http.MethodGet, "/", "")
+			if p := decodeProblem(t, rec); rec.Code != 404 || p.Detail != "gone" {
+				t.Fatalf("status = %d, problem = %+v; want the problem response", rec.Code, p)
+			}
+			if name == "error" && !strings.Contains(logs.String(), "template missing") {
+				t.Fatalf("log = %q, want the renderer's error", logs)
+			}
+		})
+	}
 }

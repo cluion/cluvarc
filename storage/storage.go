@@ -47,15 +47,19 @@ func NewLocal(dir string) (*Local, error) {
 	return &Local{dir: abs}, nil
 }
 
-// checkPath accepts relative slash-separated paths without .., empty parts or parts that start with a dot.
+// checkPath accepts relative slash-separated paths without .., NUL bytes, empty parts, parts longer than 255 bytes or parts that start with a dot.
+// NUL bytes and long parts would fail only at the final rename, after the whole body was written.
 // Dot parts are refused so files such as .env cannot be written and Put's temporary files stay private.
 func checkPath(p string) error {
-	if !fs.ValidPath(p) || p == "." || strings.Contains(p, `\`) {
+	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, "\\\x00") {
 		return fmt.Errorf("storage: invalid path %q", p)
 	}
 	for part := range strings.SplitSeq(p, "/") {
 		if strings.HasPrefix(part, ".") {
 			return fmt.Errorf("storage: invalid path %q: parts must not start with a dot", p)
+		}
+		if len(part) > 255 {
+			return fmt.Errorf("storage: invalid path %q: parts must be at most 255 bytes", p)
 		}
 	}
 	return nil

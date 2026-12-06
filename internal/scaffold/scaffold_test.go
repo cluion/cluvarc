@@ -1,6 +1,8 @@
 package scaffold
 
 import (
+	"bytes"
+	"go/format"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,6 +91,28 @@ func TestNewWritesTheProject(t *testing.T) {
 	}
 }
 
+func TestNewIsGofmtClean(t *testing.T) {
+	for _, db := range Databases {
+		dir := filepath.Join(t.TempDir(), "p")
+		files, err := New(dir, Project{Name: "p", Module: "example.com/p", DB: db, Version: "v0.1.0", Timestamp: "20261205120000"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if !strings.HasSuffix(f, ".go") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if formatted, err := format.Source(b); err != nil || !bytes.Equal(formatted, b) {
+				t.Errorf("--db %s: %s is not gofmt-formatted (%v)", db, f, err)
+			}
+		}
+	}
+}
+
 func TestMake(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 12, 5, 20, 30, 0, 0, time.FixedZone("UTC+8", 8*3600))
@@ -101,10 +125,11 @@ func TestMake(t *testing.T) {
 	if err != nil || !slices.Equal(files, want) {
 		t.Fatalf("make migration = %v, %v; want %v (the version in UTC)", files, err, want)
 	}
-	// Once the module has migrations, the next one does not add migrations.go again.
-	files, err = Make(root, "migration", "add_totals", "billing", now.Add(time.Second))
-	if err != nil || len(files) != 2 {
-		t.Fatalf("second migration = %v, %v", files, err)
+	// A second migration in the same second takes the next free version, and does not add migrations.go again.
+	files, err = Make(root, "migration", "add_totals", "billing", now)
+	want = []string{"modules/billing/migrations/20261205123001_add_totals.down.sql", "modules/billing/migrations/20261205123001_add_totals.up.sql"}
+	if err != nil || !slices.Equal(files, want) {
+		t.Fatalf("second migration = %v, %v; want %v", files, err, want)
 	}
 	files, err = Make(root, "controller", "InvoiceController", "billing", now)
 	if err != nil || !slices.Equal(files, []string{"modules/billing/invoice_controller.go"}) {

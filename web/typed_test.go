@@ -3,11 +3,17 @@ package web_test
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.cluion.com/cluvarc/validation"
 	"go.cluion.com/cluvarc/web"
@@ -89,6 +95,9 @@ func TestTypedRejectsBadRequests(t *testing.T) {
 	h := typedRouter(t, func(r *web.Router) {
 		web.Put(r, "/users/{id}", echo[updateUser], web.RouteBodyLimit(64))
 		web.Get(r, "/pages", echo[page])
+		web.Get(r, "/events", echo[struct {
+			From time.Time `query:"from"`
+		}])
 	})
 	tests := []struct {
 		name        string
@@ -111,6 +120,7 @@ func TestTypedRejectsBadRequests(t *testing.T) {
 		{"too large", "PUT", "/users/1", "application/json", `{"name":"` + strings.Repeat("a", 100) + `"}`, 413, "request body is too large"},
 		{"invalid path value", "PUT", "/users/abc", "application/json", `{"name":"Ada"}`, 400, `invalid path parameter "id"`},
 		{"invalid query value", "GET", "/pages?page=x", "", ``, 400, `invalid query parameter "page"`},
+		{"time without RFC 3339", "GET", "/events?from=2026-12-10", "", ``, 400, `invalid query parameter "from"; use RFC 3339, such as 2026-12-10T09:00:00Z`},
 		{"repeated query value", "GET", "/pages?page=1&page=2", "", ``, 400, `query parameter "page" must not be repeated`},
 		{"invalid UTF-8", "GET", "/pages?q=%85", "", ``, 400, `query parameter "q" must be valid UTF-8`},
 	}
@@ -222,7 +232,7 @@ func TestTypedRegistrationErrors(t *testing.T) {
 			web.Get(r, "/x/{id}", echo[struct {
 				ID int64 `path:"id" query:"id"`
 			}])
-		}, "field ID: use only one of the path, query and header tags"},
+		}, "field ID: use only one of the path, query, header and form tags"},
 		{"empty tag name", func(r *web.Router) {
 			web.Get(r, "/x", echo[struct {
 				Q string `query:""`
@@ -233,8 +243,24 @@ func TestTypedRegistrationErrors(t *testing.T) {
 				q string `query:"q"`
 			}])
 		}, "field q: tagged fields must be exported"},
-		{"embedded params", func(r *web.Router) { web.Post(r, "/x", echo[withEmbeddedParams]) }, "embedded field base: path, query and header tags work only on top-level fields"},
+		{"embedded params", func(r *web.Router) { web.Post(r, "/x", echo[withEmbeddedParams]) }, "embedded field base: path, query, header and form tags work only on top-level fields"},
 		{"embedded body with params", func(r *web.Router) { web.Put(r, "/x/{id}", echo[mixedEmbedded]) }, "embedded field Meta: not supported when the input also has path, query or header fields"},
+		{"form with JSON body field", func(r *web.Router) {
+			web.Post(r, "/x", echo[struct {
+				Title string `form:"title"`
+				Body  string
+			}])
+		}, "field Body: an input with form fields reads no JSON body"},
+		{"GET with form field", func(r *web.Router) {
+			web.Get(r, "/x", echo[struct {
+				Title string `form:"title"`
+			}])
+		}, "GET handlers have no form fields, since a form body is read only for POST, PUT and PATCH"},
+		{"DELETE with form field", func(r *web.Router) {
+			web.Delete(r, "/x", echo[struct {
+				Reason string `form:"reason"`
+			}])
+		}, "DELETE handlers have no form fields"},
 		{"nil handler", func(r *web.Router) { web.Post[struct{}, out](r, "/x", nil) }, "nil handler"},
 		{"nil option", func(r *web.Router) { web.Post(r, "/x", echo[struct{}], nil) }, "nil option"},
 		{"non-positive body limit", func(r *web.Router) { web.Post(r, "/x", echo[struct{}], web.RouteBodyLimit(0)) }, "RouteBodyLimit 0 must be positive"},
@@ -248,5 +274,164 @@ func TestTypedRegistrationErrors(t *testing.T) {
 				t.Fatalf("Handler error = %v, want it to contain %q", err, tt.want)
 			}
 		})
+	}
+}
+
+type postForm struct {
+	ID    int64  `path:"id"`
+	Title string `form:"title"`
+	Draft bool   `form:"draft"`
+}
+
+func (in postForm) Validate() error {
+	return validation.Check(validation.Field("title", in.Title, validation.Required))
+}
+
+func TestTypedBindsForms(t *testing.T) {
+	h := typedRouter(t, func(r *web.Router) {
+		web.Post(r, "/posts/{id}", echo[postForm], web.RouteBodyLimit(64))
+	})
+	post := func(ct, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/posts/7", strings.NewReader(body))
+		req.Header.Set("Content-Type", ct)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const urlencoded = "application/x-www-form-urlencoded"
+	multipart := "multipart/form-data; boundary=b"
+	tests := []struct {
+		name, ct, body string
+		code           int
+		want           string
+	}{
+		{"urlencoded", urlencoded, "title=Hello+world&draft=true&submit=Save", 200, `{"ID":7,"Title":"Hello world","Draft":true}`},
+		{"multipart", multipart, "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n--b--\r\n", 200, `{"ID":7,"Title":"Hi","Draft":false}`},
+		{"validated", urlencoded, "draft=true", 422, `"field":"title"`},
+		{"repeated", urlencoded, "title=a&title=b", 400, `form field \"title\" must not be repeated`},
+		{"bad value", urlencoded, "title=a&draft=maybe", 400, `invalid form field \"draft\"`},
+		{"checkbox", urlencoded, "title=a&draft=on", 200, `"Draft":true`},
+		{"empty value", urlencoded, "title=a&draft=", 200, `"Draft":false`},
+		{"JSON body", "application/json", `{"title":"x"}`, 415, "request body must be a form"},
+		{"too large", urlencoded, "title=" + strings.Repeat("x", 100), 413, "request body is too large"},
+		{"broken multipart", multipart, "--b\r\nno headers", 400, "request body is not a valid form"},
+	}
+	for _, tt := range tests {
+		rec := post(tt.ct, tt.body)
+		if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.want) {
+			t.Errorf("%s: %d %s, want %d containing %s", tt.name, rec.Code, rec.Body, tt.code, tt.want)
+		}
+	}
+}
+
+func TestBindInNativeHandler(t *testing.T) {
+	r, _ := newRouter()
+	r.Post("/posts/{id}", func(w http.ResponseWriter, req *http.Request) error {
+		in, err := web.Bind[postForm](req)
+		var verrs validation.Errors
+		if errors.As(err, &verrs) {
+			// A form page renders its errors next to the inputs instead of returning them.
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, err = w.Write([]byte("title: " + verrs.Map()["title"]))
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		return web.JSON(w, http.StatusOK, in)
+	})
+	r.Post("/broken", func(w http.ResponseWriter, req *http.Request) error {
+		_, err := web.Bind[postForm](req)
+		return err
+	})
+	h := mustHandler(t, r)
+	form := func(target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := form("/posts/3", "title=Hi"); rec.Code != 200 || rec.Body.String() != `{"ID":3,"Title":"Hi","Draft":false}` {
+		t.Errorf("bound = %d %s", rec.Code, rec.Body)
+	}
+	if rec := form("/posts/3", "title="); rec.Code != 422 || rec.Body.String() != "title: is required" {
+		t.Errorf("invalid = %d %s", rec.Code, rec.Body)
+	}
+	if rec := form("/posts/3", "%zz"); rec.Code != 400 {
+		t.Errorf("malformed = %d %s, want 400", rec.Code, rec.Body)
+	}
+	// The input names a wildcard that this route does not have: a mistake in the code, so 500.
+	if rec := form("/broken", "title=Hi"); rec.Code != 500 {
+		t.Errorf("mismatched input = %d %s, want 500", rec.Code, rec.Body)
+	}
+}
+
+type created struct {
+	ID int64 `json:"id"`
+}
+
+func (c created) SetHeader(h http.Header) { h.Set("Location", "/items/"+strconv.FormatInt(c.ID, 10)) }
+
+type versioned struct {
+	Version int `json:"version"`
+}
+
+func (v *versioned) SetHeader(h http.Header) { h.Set("ETag", `"`+strconv.Itoa(v.Version)+`"`) }
+
+func TestTypedOutputSetsHeaders(t *testing.T) {
+	h := typedRouter(t, func(r *web.Router) {
+		web.Post(r, "/items", func(context.Context, struct{}) (created, error) { return created{ID: 5}, nil }, web.Status(http.StatusCreated))
+		web.Get(r, "/doc", func(context.Context, struct{}) (*versioned, error) { return &versioned{Version: 3}, nil })
+	})
+	rec := request(h, http.MethodPost, "/items", "{}")
+	if rec.Code != http.StatusCreated || rec.Header().Get("Location") != "/items/5" || rec.Body.String() != `{"id":5}` {
+		t.Fatalf("POST /items = %d %s with Location %q", rec.Code, rec.Body, rec.Header().Get("Location"))
+	}
+	rec = request(h, http.MethodGet, "/doc", "")
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"3"` {
+		t.Fatalf("GET /doc = %d with ETag %q, want the pointer output's header", rec.Code, rec.Header().Get("ETag"))
+	}
+}
+
+func TestMultipartUploadLeavesNoTemporaryFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	type upload struct {
+		Title string `form:"title"`
+	}
+	const size = 2 << 20
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(4<<20))
+	web.Post(r, "/typed", func(context.Context, upload) (upload, error) { return upload{}, nil }, web.RouteBodyLimit(4<<20))
+	r.Post("/native", func(w http.ResponseWriter, req *http.Request) error {
+		if _, err := web.Bind[upload](req); err != nil {
+			return err
+		}
+		f, _, err := req.FormFile("file")
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		n, err := io.Copy(io.Discard, f)
+		if err != nil {
+			return err
+		}
+		return web.JSON(w, http.StatusOK, n)
+	})
+	h := mustHandler(t, r)
+	body := "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n" +
+		"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n" + strings.Repeat("x", size) + "\r\n--b--\r\n"
+	for _, path := range []string{"/typed", "/native"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || path == "/native" && rec.Body.String() != strconv.Itoa(size) {
+			t.Fatalf("POST %s = %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	// A recorder never cleans up, so any temporary file would still be here.
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
 	}
 }

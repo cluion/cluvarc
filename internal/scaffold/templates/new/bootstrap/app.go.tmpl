@@ -53,10 +53,10 @@ func (c *Config) Validate() error {
 // DefaultConfig returns the built-in defaults.
 func DefaultConfig() Config {
 	return Config{
-		HTTPAddr: ":8080",
+		HTTPAddr: "127.0.0.1:8080",
 {{- if eq .DB "sqlite"}}
 		// The storage directory is kept in the repository, but its contents are not.
-		DatabaseURL: "file:storage/app.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)",
+		DatabaseURL: "file:storage/app.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate",
 {{- end}}
 		DBMaxOpenConns:  10,
 		ShutdownTimeout: 10 * time.Second,

@@ -5,12 +5,8 @@
 package dbtest
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
-	"net/url"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -18,6 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/database/databasetest"
 )
 
 // Dialects lists every supported dialect in test order.
@@ -34,17 +31,36 @@ func Run(t *testing.T, fn func(t *testing.T, db *database.DB)) {
 // Open returns an empty database for d that is dropped when the test ends.
 func Open(t testing.TB, d *database.Dialect) *database.DB {
 	t.Helper()
+	url := databasetest.URL(t, d, DSN(t, d))
 	var db *sql.DB
 	switch d {
 	case database.Postgres:
-		db = openPostgres(t, dsn(t, "CLUVARC_TEST_POSTGRES_DSN"))
+		db = open(t, "pgx", url)
 	case database.MySQL:
-		db = openMySQL(t, dsn(t, "CLUVARC_TEST_MYSQL_DSN"))
+		cfg, err := mysql.ParseDSN(url)
+		if err != nil {
+			t.Fatalf("parse CLUVARC_TEST_MYSQL_DSN: %v", err)
+		}
+		cfg.ParseTime = true
+		cfg.MultiStatements = true
+		db = open(t, "mysql", cfg.FormatDSN())
 	default:
-		db = open(t, "sqlite", "file:"+filepath.Join(t.TempDir(), "test.db")+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+		db = open(t, "sqlite", url)
 	}
 	t.Cleanup(func() { db.Close() })
 	return database.New(db, d)
+}
+
+// DSN returns the DSN of the server that tests of d use, which URL makes a database of their own on.
+func DSN(t testing.TB, d *database.Dialect) string {
+	t.Helper()
+	switch d {
+	case database.Postgres:
+		return dsn(t, "CLUVARC_TEST_POSTGRES_DSN")
+	case database.MySQL:
+		return dsn(t, "CLUVARC_TEST_MYSQL_DSN")
+	}
+	return "file:test.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 }
 
 // Exec runs setup SQL and fails the test on error.
@@ -75,58 +91,4 @@ func open(t testing.TB, driver, dsn string) *sql.DB {
 		t.Fatal(err)
 	}
 	return db
-}
-
-func uniqueName() string {
-	b := make([]byte, 6)
-	rand.Read(b)
-	return "cluvarc_t_" + hex.EncodeToString(b)
-}
-
-// openPostgres creates a schema for the test and points search_path at it.
-func openPostgres(t testing.TB, dsn string) *sql.DB {
-	t.Helper()
-	admin := open(t, "pgx", dsn)
-	schema := uniqueName()
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatalf("create schema: %v", err)
-	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
-			t.Errorf("drop schema %s: %v", schema, err)
-		}
-		admin.Close()
-	})
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("CLUVARC_TEST_POSTGRES_DSN must be a postgres:// URL: %v", err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	return open(t, "pgx", u.String())
-}
-
-// openMySQL creates a database for the test; the DSN user needs CREATE and DROP privileges.
-func openMySQL(t testing.TB, dsn string) *sql.DB {
-	t.Helper()
-	admin := open(t, "mysql", dsn)
-	name := uniqueName()
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
-		t.Fatalf("create database: %v", err)
-	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
-			t.Errorf("drop database %s: %v", name, err)
-		}
-		admin.Close()
-	})
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatalf("parse CLUVARC_TEST_MYSQL_DSN: %v", err)
-	}
-	cfg.DBName = name
-	cfg.ParseTime = true
-	cfg.MultiStatements = true
-	return open(t, "mysql", cfg.FormatDSN())
 }

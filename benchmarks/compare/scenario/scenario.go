@@ -2,6 +2,9 @@
 //
 // GET /api/users/{id} parses the id as an int64, answers 400 when it is not one, and returns a user as JSON.
 // POST /api/users decodes a JSON body, requires a name and a valid email address, and returns the user as JSON with 201.
+//
+// The database scenario does the same under /api/db/users with a real table:
+// GET reads the row by primary key and answers 404 when there is none, and POST inserts a row and returns it with its new id.
 package scenario
 
 import (
@@ -27,6 +30,15 @@ const (
 	ShowPath   = "/api/users/7"
 	CreatePath = "/api/users"
 )
+
+// The targets of the database scenario, which reads and inserts rows of Table in the PostgreSQL database at DATABASE_URL.
+const (
+	DBShowPath   = "/api/db/users/7"
+	DBCreatePath = "/api/db/users"
+)
+
+// Table is the table of the database scenario: bench_users (id bigserial primary key, name text not null, email text not null).
+const Table = "bench_users"
 
 // Payload is the body of the create request.
 var Payload = []byte(`{"name":"Ada","email":"ada@example.com"}`)

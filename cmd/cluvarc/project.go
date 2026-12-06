@@ -71,7 +71,11 @@ func runNew(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err := tidy.Run(); err != nil {
 		return fmt.Errorf("go mod tidy in %s: %w; fix the problem and run it again there", dir, err)
 	}
-	fmt.Fprintf(stdout, "\nnext:\n  cd %s\n  cluvarc migrate up\n  cluvarc dev\n", dir)
+	fmt.Fprintf(stdout, "\nnext:\n  cd %s\n", dir)
+	if p.DB != "sqlite" {
+		fmt.Fprintln(stdout, "  cp .env.example .env    # then set DATABASE_URL to your database")
+	}
+	fmt.Fprintln(stdout, "  cluvarc migrate up\n  cluvarc dev")
 	return nil
 }
 

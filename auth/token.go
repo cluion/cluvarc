@@ -122,15 +122,15 @@ func (t *Tokens) Prune(ctx context.Context) error {
 }
 
 // Middleware identifies the user from a bearer token.
-// A request with an Authorization header that is malformed, unknown or expired gets 401 instead of falling back to a session.
+// A bearer token that is missing, unknown or expired gets 401 instead of falling back to a session.
+// Other Authorization schemes, such as Basic from a proxy in front of a staging site, are ignored.
 func (t *Tokens) Middleware(next web.Handler) web.Handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		header := r.Header.Get("Authorization")
-		if header == "" {
+		scheme, plain, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") {
 			return next(w, r)
 		}
-		scheme, plain, _ := strings.Cut(header, " ")
-		if !strings.EqualFold(scheme, "Bearer") || plain == "" {
+		if plain == "" {
 			return invalidToken(w)
 		}
 		row, ok, err := t.load(r.Context(), plain)

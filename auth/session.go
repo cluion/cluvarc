@@ -105,7 +105,7 @@ func (s *Sessions) Middleware(next web.Handler) web.Handler {
 		err := next(cw, r.WithContext(ctx))
 		if err == nil {
 			// A handler that writes nothing gets an implicit 200 that bypasses cw, so add the cookie now.
-			cw.apply()
+			cw.apply(http.StatusOK)
 		}
 		return err
 	}
@@ -133,8 +133,9 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 }
 
 // Login signs userID in with a new session and ends the request's current one, so a session ID planted before sign-in is useless.
-// The cookie is sent when the response starts.
-// If the handler returns an error, no cookie is sent and the previous session has already ended, so the user is signed out.
+// The cookie is sent when the response starts, unless its status is 400 or higher.
+// So if the handler returns an error, or middleware turns one into an error page, no cookie is sent and the previous session has already ended, so the user is signed out.
+// A response the handler started before failing, such as a redirect, carries the cookie.
 func (s *Sessions) Login(ctx context.Context, userID string) error {
 	st, err := s.state(ctx)
 	if err != nil {
@@ -146,14 +147,14 @@ func (s *Sessions) Login(ctx context.Context, userID string) error {
 	value := rand.Text()
 	now := time.Now().UnixMilli()
 	row := sessionRow{ID: digest(value), UserID: userID, CreatedAt: now, LastSeenAt: now}
-	err = s.db.Transaction(ctx, func(tx *database.Tx) error {
-		if err := sessionRows.Insert(ctx, tx, &row); err != nil {
+	err = s.db.Transaction(ctx, func(ctx context.Context) error {
+		if err := sessionRows.Insert(ctx, s.db, &row); err != nil {
 			return err
 		}
 		if st.current == "" {
 			return nil
 		}
-		_, err := sessionRows.Query(tx).Where("id", st.current).Delete(ctx)
+		_, err := sessionRows.Query(s.db).Where("id", st.current).Delete(ctx)
 		return err
 	})
 	if err != nil {
@@ -205,7 +206,7 @@ type cookieWriter struct {
 	applied bool
 }
 
-func (w *cookieWriter) apply() {
+func (w *cookieWriter) apply(status int) {
 	if w.applied {
 		return
 	}
@@ -213,7 +214,7 @@ func (w *cookieWriter) apply() {
 	s := w.st.s
 	c := &http.Cookie{Name: s.cookie, Path: "/", HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode}
 	switch {
-	case w.st.set != "":
+	case w.st.set != "" && status < http.StatusBadRequest:
 		c.Value = w.st.set
 	case w.st.clear:
 		c.MaxAge = -1
@@ -226,18 +227,21 @@ func (w *cookieWriter) apply() {
 }
 
 func (w *cookieWriter) WriteHeader(code int) {
-	w.apply()
+	// An informational status, such as 103 Early Hints, comes before the real one, which decides on the cookie.
+	if code >= http.StatusOK || code == http.StatusSwitchingProtocols {
+		w.apply(code)
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *cookieWriter) Write(b []byte) (int, error) {
-	w.apply()
+	w.apply(http.StatusOK)
 	return w.ResponseWriter.Write(b)
 }
 
 // FlushError lets http.ResponseController flush without losing the cookie.
 func (w *cookieWriter) FlushError() error {
-	w.apply()
+	w.apply(http.StatusOK)
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 

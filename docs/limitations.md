@@ -16,9 +16,12 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 ## Web
 
-- Query and header parameters bind to single values only, not to slices or pointers.
+- Query, header and form parameters bind to single values only, not to slices or pointers. They take strings, bools, numbers, `time.Duration` and types with an `UnmarshalText` method; `time.Time` takes RFC 3339 only.
+  A custom type with `UnmarshalText` covers other formats, such as a date without a time, or tells an absent parameter from a zero one.
+- A form's files are held in memory, within the body limit, and stay in `r.MultipartForm`. An upload too large for memory needs a native handler that reads `r.MultipartReader()` itself.
+- JSON member names must match the field's name or `json` tag exactly, as in `encoding/json/v2`: `{"Name":"Ada"}` does not fill a field tagged `json:"name"`.
 - Middleware sees the error a handler returns, but not the status code the error becomes.
-- Native routes share the router's body limit. For a different limit on one native route, wrap the body with `http.MaxBytesReader` in the handler; typed routes have `RouteBodyLimit`.
+- Native routes share the router's body limit; typed routes have `RouteBodyLimit`. `http.MaxBytesReader` in a native handler can only lower the limit, so a route for large uploads means raising `BodyLimit` for every native route.
 - `Static` serves files only. A single-page app that routes on the client needs hash routing, or a route of its own that returns `index.html`.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
@@ -28,19 +31,28 @@ Report anything else as described in the [README](../README.md#reporting-problem
 ## Database
 
 - `Table` supports one primary key, and has no joins, upserts, `FOR UPDATE` or aggregates other than `Count`.
-  Write such queries with the embedded `*sql.DB` and parameters.
+  Write such queries with `DB`'s `ExecContext` and `QueryContext` and parameters, which take part in a transaction too.
+- `Insert` writes every mapped column, so a column default such as `DEFAULT now()` never applies; set the value in Go.
+- `Update` sets values only, not expressions such as `stock = stock + 1`, and `Where` methods take column names only, not expressions such as `lower(name)`. There is no `ILIKE`.
 - Embedded structs are mapped only when embedded by value; `db` fields of an embedded pointer are ignored.
 - Quoted identifiers keep their case, so names must match the schema exactly. Lower case everywhere avoids differences between PostgreSQL and the others.
 - Text comparison follows the column collation: MySQL ignores case for `=` and `LIKE` by default, PostgreSQL does not, and SQLite's `LIKE` ignores ASCII case only.
-- SQLite transactions are `DEFERRED`: one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
-- A unique key violation is returned as the driver's error; there is no common error type for it yet.
+- SQLite transactions are `DEFERRED` unless the DSN sets `_txlock=immediate`, as the project template does: a deferred one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
+- `IsUniqueViolation`, `IsForeignKeyViolation` and `IsRetryable` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only, and the first two do not say which constraint failed.
+- SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. Store UTC times, and add `_time_format=sqlite` to the DSN when SQL needs to work with them.
+- A transaction lives in the ctx that `Transaction` passes to its function: only `DB`'s `ExecContext`, `QueryContext` and `QueryRowContext`, and so tables and queries, take part in it.
+  The embedded `*sql.DB` never does, and neither does a goroutine that outlives the function.
+  The transaction has one connection: goroutines that share its ctx wait for each other, and their nested transactions would interleave, so use it from one goroutine at a time.
 - A failed MySQL migration may be partly applied, because MySQL commits schema changes at once; the error says so, and the database needs fixing by hand.
 - A migration file may hold several statements; with MySQL that needs `multiStatements=true` in the DSN.
 
 ## Queue, scheduler, cache and logging
 
 - The queue runs jobs at least once: if deleting a finished job fails, it runs again after its reservation expires. Make jobs safe to repeat.
-- With SQLite, several workers taking jobs at the same time may get `database is locked`; the error is logged and the worker retries on its next poll. Use PostgreSQL or MySQL for more than one worker.
+- With SQLite, workers taking jobs at the same time, including the slots of one worker with `Concurrency` above 1, wait for the database lock.
+  Keep `_pragma=busy_timeout(5000)` in the DSN, as the project template does: without it they fail at once with `database is locked`, a worker can fail to start, and job outcomes can be lost until their reservation expires.
+  Use PostgreSQL or MySQL for more than one worker process.
+- Every process that runs the scheduler runs every task; there is no lock across replicas, so run one scheduler process.
 - In a time zone with daylight saving, the scheduler follows the wall clock: a time skipped when clocks spring forward does not run that day, and a time repeated when clocks fall back runs twice.
 - `cache.Remember` does not merge concurrent misses, so the load function may run more than once for the same key.
 - Fields added with `logging.With` go into the group of a later `WithGroup`.

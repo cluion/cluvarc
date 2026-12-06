@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"go.cluion.com/cluvarc/internal/textvalue"
@@ -21,13 +24,19 @@ const (
 	fromPath   source = "path"
 	fromQuery  source = "query"
 	fromHeader source = "header"
+	fromForm   source = "form"
 )
 
-var sources = [...]source{fromPath, fromQuery, fromHeader}
+var sources = [...]source{fromPath, fromQuery, fromHeader, fromForm}
+
+var timeType = reflect.TypeFor[time.Time]()
 
 func (s source) label() string {
-	if s == fromHeader {
+	switch s {
+	case fromHeader:
 		return "header"
+	case fromForm:
+		return "form field"
 	}
 	return string(s) + " parameter"
 }
@@ -36,12 +45,15 @@ type param struct {
 	src   source
 	name  string
 	index int
+	// emptyUnset is true for fields other than plain strings, which an empty value, such as from a blank number input, leaves unset.
+	emptyUnset bool
 }
 
 // binder fills In from a request using field metadata analyzed once at registration.
 type binder struct {
 	params []param
 	query  bool
+	form   bool
 	body   bool
 	// bodyType holds only the body fields when In also has params, so the body cannot name a param field.
 	bodyType reflect.Type
@@ -63,7 +75,7 @@ func newBinder(t reflect.Type, method, path string) (*binder, error) {
 		}
 		if src == "" {
 			if f.Anonymous && hasParamTags(f.Type, map[reflect.Type]bool{}) {
-				return nil, fmt.Errorf("embedded field %s: path, query and header tags work only on top-level fields", f.Name)
+				return nil, fmt.Errorf("embedded field %s: path, query, header and form tags work only on top-level fields", f.Name)
 			}
 			if (f.IsExported() || f.Anonymous) && f.Tag.Get("json") != "-" {
 				bodyFields = append(bodyFields, f)
@@ -82,10 +94,18 @@ func newBinder(t reflect.Type, method, path string) (*binder, error) {
 			name = http.CanonicalHeaderKey(name)
 		}
 		b.query = b.query || src == fromQuery
-		b.params = append(b.params, param{src: src, name: name, index: i})
+		b.form = b.form || src == fromForm
+		b.params = append(b.params, param{src: src, name: name, index: i, emptyUnset: f.Type.Kind() != reflect.String || textvalue.IsTextUnmarshaler(f.Type)})
+	}
+	// net/http reads a urlencoded form body only for these methods.
+	if b.form && method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return nil, fmt.Errorf("%s handlers have no form fields, since a form body is read only for POST, PUT and PATCH; use query tags", method)
 	}
 	if len(bodyFields) == 0 {
 		return b, nil
+	}
+	if b.form {
+		return nil, fmt.Errorf("field %s: an input with form fields reads no JSON body; tag the field or exclude it with json:\"-\"", bodyFields[0].Name)
 	}
 	if method == http.MethodGet || method == http.MethodHead {
 		return nil, fmt.Errorf("field %s: %s handlers cannot read a request body; tag it with path, query or header", bodyFields[0].Name, method)
@@ -114,7 +134,7 @@ func paramTag(f reflect.StructField) (source, string, error) {
 			continue
 		}
 		if found != "" {
-			return "", "", fmt.Errorf("field %s: use only one of the path, query and header tags", f.Name)
+			return "", "", fmt.Errorf("field %s: use only one of the path, query, header and form tags", f.Name)
 		}
 		if v == "" {
 			return "", "", fmt.Errorf("field %s: %s tag needs a name", f.Name, src)
@@ -163,6 +183,11 @@ func (b *binder) bind(w http.ResponseWriter, r *http.Request, in reflect.Value, 
 			return err
 		}
 	}
+	if b.form {
+		if err := parseForm(w, r, cfg.maxBody); err != nil {
+			return err
+		}
+	}
 	var query url.Values
 	if b.query {
 		query = r.URL.Query()
@@ -175,12 +200,19 @@ func (b *binder) bind(w http.ResponseWriter, r *http.Request, in reflect.Value, 
 		if n > 1 {
 			return NewError(http.StatusBadRequest, fmt.Sprintf("%s %q must not be repeated", p.src.label(), p.name))
 		}
+		if raw == "" && p.emptyUnset {
+			continue
+		}
 		// A JSON body must be valid UTF-8 too, and a bound string may end up in a JSON response.
 		if !utf8.ValidString(raw) {
 			return NewError(http.StatusBadRequest, fmt.Sprintf("%s %q must be valid UTF-8", p.src.label(), p.name))
 		}
 		if err := textvalue.Set(in.Field(p.index), raw); err != nil {
-			return &Error{Status: http.StatusBadRequest, Detail: fmt.Sprintf("invalid %s %q", p.src.label(), p.name), Err: err}
+			detail := fmt.Sprintf("invalid %s %q", p.src.label(), p.name)
+			if in.Field(p.index).Type() == timeType {
+				detail += "; use RFC 3339, such as 2026-12-10T09:00:00Z"
+			}
+			return &Error{Status: http.StatusBadRequest, Detail: detail, Err: err}
 		}
 	}
 	return nil
@@ -196,11 +228,83 @@ func (p param) lookup(r *http.Request, query url.Values) (string, int) {
 		vals = query[p.name]
 	case fromHeader:
 		vals = r.Header[p.name]
+	case fromForm:
+		vals = r.PostForm[p.name]
 	}
 	if len(vals) == 0 {
 		return "", 0
 	}
 	return vals[0], len(vals)
+}
+
+// parseForm reads a urlencoded or multipart form body into r.PostForm; files in a multipart body stay in r.MultipartForm.
+func parseForm(w http.ResponseWriter, r *http.Request, limit int64) error {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/x-www-form-urlencoded" && mt != "multipart/form-data" {
+		return NewError(http.StatusUnsupportedMediaType, "request body must be a form")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if mt == "multipart/form-data" {
+		// File parts stay in memory, which the body limit caps: net/http removes temporary files only for its own request, and handlers get copies of it.
+		err = r.ParseMultipartForm(limit)
+	} else {
+		err = r.ParseForm()
+	}
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return &Error{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large", Err: err}
+	case err != nil:
+		return &Error{Status: http.StatusBadRequest, Detail: "request body is not a valid form", Err: err}
+	}
+	return nil
+}
+
+// Bind fills In from r as typed handlers do, from path, query, header and form fields or the JSON body, and then runs In's Validate method.
+// It gives native handlers, such as ones that render HTML forms, the typed handlers' binding; the router's body limit applies.
+// Its errors can be returned as they are: *Error with 400, 413 or 415, and validation.Errors from Validate.
+// A mistake in In itself, such as a path field the route has no wildcard for, is a plain error.
+func Bind[In any](r *http.Request) (In, error) {
+	var in In
+	t := reflect.TypeFor[In]()
+	b, err := cachedBinder(t, r.Method, r.Pattern)
+	if err != nil {
+		return in, fmt.Errorf("web: Bind[%s]: %w", t, err)
+	}
+	// The router has already limited the body of a native route, so Bind adds no limit of its own.
+	if err := b.bind(nil, r, reflect.ValueOf(&in).Elem(), &typedConfig{maxBody: math.MaxInt64}); err != nil {
+		return in, err
+	}
+	if v, ok := any(&in).(validator); ok {
+		if err := v.Validate(); err != nil {
+			return in, err
+		}
+	}
+	return in, nil
+}
+
+type binderKey struct {
+	t               reflect.Type
+	method, pattern string
+}
+
+type binderResult struct {
+	b   *binder
+	err error
+}
+
+var binders sync.Map // binderKey to binderResult
+
+// cachedBinder analyzes t once per route, as registration does for typed handlers.
+func cachedBinder(t reflect.Type, method, pattern string) (*binder, error) {
+	key := binderKey{t, method, pattern}
+	if v, ok := binders.Load(key); ok {
+		res := v.(binderResult)
+		return res.b, res.err
+	}
+	b, err := newBinder(t, method, pattern)
+	binders.Store(key, binderResult{b, err})
+	return b, err
 }
 
 func (b *binder) decode(w http.ResponseWriter, r *http.Request, in reflect.Value, cfg *typedConfig) error {

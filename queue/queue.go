@@ -116,7 +116,7 @@ type dispatchConfig struct {
 // Delay makes the job available only after d.
 func Delay(d time.Duration) DispatchOption { return func(c *dispatchConfig) { c.delay = d } }
 
-// Dispatch stores a job for the workers; pass a transaction to enqueue it only if the transaction commits.
+// Dispatch stores a job for the workers; with a ctx that carries a transaction of q, the job is enqueued only if the transaction commits.
 func (j Job[T]) Dispatch(ctx context.Context, q database.Executor, payload T, opts ...DispatchOption) error {
 	var cfg dispatchConfig
 	for _, opt := range opts {
@@ -150,33 +150,89 @@ func Permanent(err error) error {
 	return permanentError{err}
 }
 
-// FailedJob is a job that used up its attempts or failed permanently.
-type FailedJob struct {
-	ID       int64
-	Job      string
-	Payload  string
-	Attempts int
-	Error    string
-	FailedAt time.Time
+// StoredJob is a job as the queue stores it, for commands that inspect the queue.
+type StoredJob struct {
+	ID            int64
+	Job           string
+	Status        string // pending, running or failed
+	Payload       string
+	Attempts      int
+	Error         string // the error of the last failed attempt
+	CreatedAt     time.Time
+	AvailableAt   time.Time
+	ReservedUntil time.Time // zero unless running
+	FailedAt      time.Time // zero unless failed
 }
 
-// Failed lists up to limit failed jobs, newest first.
-func Failed(ctx context.Context, q database.Executor, limit int) ([]FailedJob, error) {
-	rows, err := jobs.Query(q).Where("status", statusFailed).OrderBy("id", database.Desc).Limit(limit).All(ctx)
+func stored(r record) StoredJob {
+	at := func(ms int64) time.Time {
+		if ms == 0 {
+			return time.Time{}
+		}
+		return time.UnixMilli(ms)
+	}
+	return StoredJob{ID: r.ID, Job: r.Job, Status: r.Status, Payload: r.Payload, Attempts: r.Attempts, Error: r.LastError,
+		CreatedAt: at(r.CreatedAt), AvailableAt: at(r.AvailableAt), ReservedUntil: at(r.ReservedUntil), FailedAt: at(r.FailedAt)}
+}
+
+func list(ctx context.Context, q database.Query[record]) ([]StoredJob, error) {
+	rows, err := q.All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	out := make([]FailedJob, len(rows))
+	out := make([]StoredJob, len(rows))
 	for i, r := range rows {
-		out[i] = FailedJob{ID: r.ID, Job: r.Job, Payload: r.Payload, Attempts: r.Attempts, Error: r.LastError, FailedAt: time.UnixMilli(r.FailedAt)}
+		out[i] = stored(r)
 	}
 	return out, nil
+}
+
+// Failed lists up to limit jobs that used up their attempts or failed permanently, the most recent failure first.
+func Failed(ctx context.Context, q database.Executor, limit int) ([]StoredJob, error) {
+	return list(ctx, jobs.Query(q).Where("status", statusFailed).OrderBy("failed_at", database.Desc).OrderBy("id", database.Desc).Limit(limit))
+}
+
+// Queued lists up to limit jobs that are pending or running, in the order they become available.
+// A job that stays pending long after it became available may have a name that no worker handles.
+func Queued(ctx context.Context, q database.Executor, limit int) ([]StoredJob, error) {
+	return list(ctx, jobs.Query(q).WhereIn("status", statusPending, statusRunning).
+		OrderBy("available_at", database.Asc).OrderBy("id", database.Asc).Limit(limit))
+}
+
+// Get returns one job, or an error matching sql.ErrNoRows.
+func Get(ctx context.Context, q database.Executor, id int64) (StoredJob, error) {
+	r, err := jobs.Find(ctx, q, id)
+	if err != nil {
+		return StoredJob{}, fmt.Errorf("queue: job %d: %w", id, err)
+	}
+	return stored(r), nil
+}
+
+// Forget deletes a failed job, or returns an error matching sql.ErrNoRows.
+func Forget(ctx context.Context, q database.Executor, id int64) error {
+	n, err := jobs.Query(q).Where("id", id).Where("status", statusFailed).Delete(ctx)
+	if err != nil {
+		return fmt.Errorf("queue: forget %d: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("queue: forget %d: no failed job with this id: %w", id, sql.ErrNoRows)
+	}
+	return nil
+}
+
+// Flush deletes every failed job and returns how many it deleted.
+func Flush(ctx context.Context, q database.Executor) (int64, error) {
+	n, err := jobs.Query(q).Where("status", statusFailed).Delete(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("queue: flush: %w", err)
+	}
+	return n, nil
 }
 
 // Retry makes a failed job run again with a fresh set of attempts, or returns an error matching sql.ErrNoRows.
 func Retry(ctx context.Context, q database.Executor, id int64) error {
 	n, err := jobs.Query(q).Where("id", id).Where("status", statusFailed).Update(ctx, map[string]any{
-		"status": statusPending, "attempts": 0, "available_at": time.Now().UnixMilli(), "last_error": "", "failed_at": 0,
+		"status": statusPending, "attempts": 0, "available_at": time.Now().UnixMilli(), "reserved_until": 0, "last_error": "", "failed_at": 0,
 	})
 	if err != nil {
 		return fmt.Errorf("queue: retry %d: %w", id, err)

@@ -121,7 +121,8 @@ func TestFailuresAreLoggedAndDoNotStopTasks(t *testing.T) {
 func TestShutdownCancelsRunningTasks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var canceled atomic.Bool
-		s := scheduler.New(discard)
+		var log lockedBuffer
+		s := scheduler.New(slog.New(slog.NewTextHandler(&log, nil)))
 		s.Every("long", time.Minute, func(ctx context.Context) error {
 			<-ctx.Done()
 			canceled.Store(true)
@@ -130,6 +131,9 @@ func TestShutdownCancelsRunningTasks(t *testing.T) {
 		runFor(t, s, 90*time.Second)
 		if !canceled.Load() {
 			t.Fatal("the running task should see its context canceled")
+		}
+		if log.count("level=ERROR") != 0 || log.count("interrupted by shutdown") != 1 {
+			t.Fatalf("log =\n%s\nwant the canceled task reported once at info level", log.buf.String())
 		}
 	})
 }

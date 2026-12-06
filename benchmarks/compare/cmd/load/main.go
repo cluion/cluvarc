@@ -6,6 +6,11 @@
 //	go run ./cmd/load -out results.json
 //
 // The load generator runs on the same machine as the server, so both share the CPU.
+//
+// With -scenario db, the apps answer the database scenario on the PostgreSQL database at DATABASE_URL;
+// the table is recreated with 1000 rows before each app is measured:
+//
+//	DATABASE_URL=postgres://... go run ./cmd/load -scenario db -frameworks nethttp/db,cluvarc/db,gin/db,laravel/db
 package main
 
 import (
@@ -29,6 +34,7 @@ import (
 	"time"
 
 	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
+	"go.cluion.com/cluvarc/benchmarks/compare/scenario/sqldb"
 )
 
 type request struct {
@@ -37,9 +43,35 @@ type request struct {
 	want               int
 }
 
-var requests = []request{
-	{"show", http.MethodGet, scenario.ShowPath, nil, http.StatusOK},
-	{"create", http.MethodPost, scenario.CreatePath, scenario.Payload, http.StatusCreated},
+var scenarios = map[string][]request{
+	"http": {
+		{"show", http.MethodGet, scenario.ShowPath, nil, http.StatusOK},
+		{"create", http.MethodPost, scenario.CreatePath, scenario.Payload, http.StatusCreated},
+	},
+	"db": {
+		{"show", http.MethodGet, scenario.DBShowPath, nil, http.StatusOK},
+		{"create", http.MethodPost, scenario.DBCreatePath, scenario.Payload, http.StatusCreated},
+	},
+}
+
+// resetTable recreates the database scenario's table with 1000 rows, so every app starts from the same data.
+func resetTable() error {
+	db, err := sqldb.Open()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"DROP TABLE IF EXISTS " + scenario.Table,
+		"CREATE TABLE " + scenario.Table + " (id bigserial PRIMARY KEY, name text NOT NULL, email text NOT NULL)",
+		"INSERT INTO " + scenario.Table + " (name, email) SELECT 'user ' || i, 'user' || i || '@example.com' FROM generate_series(1, 1000) AS i",
+		"ANALYZE " + scenario.Table,
+	} {
+		if _, err := db.ExecContext(context.Background(), q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type loadResult struct {
@@ -69,7 +101,12 @@ func main() {
 	concs := flag.String("concurrency", "1,64", "comma-separated numbers of concurrent clients")
 	starts := flag.Int("starts", 15, "cold starts to take the median of")
 	out := flag.String("out", "", "file for the results as JSON")
+	scen := flag.String("scenario", "http", "http, or db for the database scenario")
 	flag.Parse()
+	requests, ok := scenarios[*scen]
+	if !ok {
+		log.Fatalf("unknown scenario %q", *scen)
+	}
 
 	var levels []int
 	for s := range strings.SplitSeq(*concs, ",") {
@@ -87,7 +124,12 @@ func main() {
 
 	var results []result
 	for name := range strings.SplitSeq(*names, ",") {
-		r, err := measure(name, tmp, *starts, levels, *warmup, *duration)
+		if *scen == "db" {
+			if err := resetTable(); err != nil {
+				log.Fatalf("%s: reset table: %v", name, err)
+			}
+		}
+		r, err := measure(name, requests, tmp, *starts, levels, *warmup, *duration)
 		if err != nil {
 			log.Fatalf("%s: %v", name, err)
 		}
@@ -105,9 +147,9 @@ func main() {
 	}
 }
 
-func measure(name, tmp string, starts int, levels []int, warmup, duration time.Duration) (result, error) {
+func measure(name string, requests []request, tmp string, starts int, levels []int, warmup, duration time.Duration) (result, error) {
 	r := result{Framework: name}
-	bin := filepath.Join(tmp, name)
+	bin := filepath.Join(tmp, strings.ReplaceAll(name, "/", "-"))
 	build := exec.Command("go", "build", "-trimpath", "-o", bin, ".")
 	build.Dir = name
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
@@ -122,7 +164,7 @@ func measure(name, tmp string, starts int, levels []int, warmup, duration time.D
 
 	var times []float64
 	for range starts {
-		srv, took, err := start(bin)
+		srv, took, err := start(bin, requests[0].path)
 		if err != nil {
 			return r, err
 		}
@@ -131,7 +173,7 @@ func measure(name, tmp string, starts int, levels []int, warmup, duration time.D
 	}
 	r.ColdStartMS = percentile(times, 50)
 
-	srv, _, err := start(bin)
+	srv, _, err := start(bin, requests[0].path)
 	if err != nil {
 		return r, err
 	}
@@ -165,8 +207,8 @@ func (s server) stop() {
 	_ = s.cmd.Wait()
 }
 
-// start runs the binary and returns once it answers the show request, with the time that took.
-func start(bin string) (server, time.Duration, error) {
+// start runs the binary and returns once it answers GET path, with the time that took.
+func start(bin, path string) (server, time.Duration, error) {
 	addr, err := freeAddr()
 	if err != nil {
 		return server{}, 0, err
@@ -181,7 +223,7 @@ func start(bin string) (server, time.Duration, error) {
 		return s, 0, err
 	}
 	for time.Since(begin) < 10*time.Second {
-		resp, err := client.Get(s.base + scenario.ShowPath)
+		resp, err := client.Get(s.base + path)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()

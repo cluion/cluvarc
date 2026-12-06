@@ -107,12 +107,18 @@ func TestRejectsUnsafePaths(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"../secret.txt", "a/../../secret.txt", "/etc/passwd", "", ".", "a//b", ".env", "a/.git/config", `a\b`} {
+	for _, p := range []string{"../secret.txt", "a/../../secret.txt", "/etc/passwd", "", ".", "a//b", ".env", "a/.git/config", `a\b`, "a\x00b", strings.Repeat("a", 256)} {
 		if err := disk.Put(ctx, p, strings.NewReader("x")); err == nil {
 			t.Errorf("Put(%q) should be refused", p)
 		}
 		if _, err := disk.Open(ctx, p); err == nil {
 			t.Errorf("Open(%q) should be refused", p)
+		}
+	}
+	// Names the file system would refuse only at the final rename are refused before the body is read.
+	for _, p := range []string{"a\x00b", strings.Repeat("a", 256)} {
+		if err := disk.Put(ctx, p, failingReader{}); err == nil || strings.Contains(err.Error(), "read failed") {
+			t.Errorf("Put(%q) = %v; want it refused before reading the body", p, err)
 		}
 	}
 	// A symbolic link inside the root must not lead outside it.

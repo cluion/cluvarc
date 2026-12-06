@@ -170,10 +170,17 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			_, m, _ := strings.Cut(a, "=")
 			target = "./modules/" + m + "/..."
 		default:
+			// A package such as ./bootstrap replaces the default ./...
+			if strings.HasPrefix(a, "./") || strings.HasPrefix(a, "../") {
+				target = ""
+			}
 			rest = append(rest, a)
 		}
 	}
-	return goCmd(ctx, stdout, stderr, nil, append(append([]string{"test"}, rest...), target)...)
+	if target != "" {
+		rest = append(rest, target)
+	}
+	return goCmd(ctx, stdout, stderr, nil, append([]string{"test"}, rest...)...)
 }
 
 // goCmd runs the go command in the current directory with extra environment variables.

@@ -94,8 +94,8 @@ func (in issueRequest) Validate() error {
 
 // issued is the only response that contains the token's plaintext.
 type issued struct {
-	auth.Token `json:",inline"`
-	Plaintext  string `json:"token"`
+	auth.Token
+	Plaintext string `json:"token"`
 }
 
 func (m *Module) issue(ctx context.Context, in issueRequest) (issued, error) {

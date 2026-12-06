@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/internal/dbtest"
+	"go.cluion.com/cluvarc/logging"
 	"go.cluion.com/cluvarc/queue"
 )
 
@@ -125,11 +127,11 @@ func TestRunsDispatchedJobs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := db.Transaction(ctx, func(tx *database.Tx) error { return greet.Dispatch(ctx, tx, greeting{Name: "committed"}) }); err != nil {
+		if err := db.Transaction(ctx, func(ctx context.Context) error { return greet.Dispatch(ctx, db, greeting{Name: "committed"}) }); err != nil {
 			t.Fatal(err)
 		}
-		db.Transaction(ctx, func(tx *database.Tx) error {
-			greet.Dispatch(ctx, tx, greeting{Name: "rolled back"})
+		db.Transaction(ctx, func(ctx context.Context) error {
+			greet.Dispatch(ctx, db, greeting{Name: "rolled back"})
 			return errBoom
 		})
 		greet.Dispatch(ctx, db, greeting{Name: "later"}, queue.Delay(time.Hour))
@@ -204,13 +206,27 @@ func TestRetriesAndFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []struct {
-			attempts int
-			err      string
-		}{{1, "decode payload"}, {3, "panic: handler bug"}, {1, "user is gone"}, {3, "boom"}}
+		want := map[string]int{"decode payload": 1, "panic: handler bug": 3, "user is gone": 1, "boom": 3}
+		var alwaysFails int64
 		for i, f := range failed {
-			if f.Attempts != want[i].attempts || !strings.Contains(f.Error, want[i].err) || f.FailedAt.IsZero() {
-				t.Errorf("failed[%d] = attempts %d, error %q; want %d, %q", i, f.Attempts, f.Error, want[i].attempts, want[i].err)
+			if i > 0 && f.FailedAt.After(failed[i-1].FailedAt) {
+				t.Errorf("failed[%d] failed at %s, after failed[%d]; want the most recent failure first", i, f.FailedAt, i-1)
+			}
+			if !f.ReservedUntil.IsZero() || f.FailedAt.IsZero() {
+				t.Errorf("failed[%d] reserved until %s, failed at %s; want no reservation and a failure time", i, f.ReservedUntil, f.FailedAt)
+			}
+			matched := false
+			for msg, attempts := range want {
+				if strings.Contains(f.Error, msg) && f.Attempts == attempts {
+					matched = true
+					delete(want, msg)
+				}
+			}
+			if !matched {
+				t.Errorf("failed[%d] = attempts %d, error %q; not expected", i, f.Attempts, f.Error)
+			}
+			if f.Error == "boom" {
+				alwaysFails = f.ID
 			}
 		}
 		mu.Lock()
@@ -221,7 +237,6 @@ func TestRetriesAndFailures(t *testing.T) {
 		}
 
 		// Retry runs a failed job again with fresh attempts.
-		alwaysFails := failed[3].ID
 		if err := queue.Retry(ctx, db, alwaysFails); err != nil {
 			t.Fatal(err)
 		}
@@ -235,6 +250,80 @@ func TestRetriesAndFailures(t *testing.T) {
 			t.Fatalf("Retry of a missing job = %v, want sql.ErrNoRows", err)
 		}
 	})
+}
+
+func TestHandlerSeesItsJob(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		job := queue.MustJob[string]("test.info", queue.MaxAttempts(2), queue.Backoff(time.Millisecond))
+		var logs lockedBuffer
+		w := queue.NewWorker(db, logging.New(&logs), queue.PollInterval(10*time.Millisecond))
+		var mu sync.Mutex
+		var seen []queue.RunningJob
+		queue.Handle(w, job, func(ctx context.Context, _ string) error {
+			j, ok := queue.JobFrom(ctx)
+			if !ok {
+				return queue.Permanent(errors.New("no job in ctx"))
+			}
+			mu.Lock()
+			seen = append(seen, j)
+			mu.Unlock()
+			logging.New(&logs).InfoContext(ctx, "handled")
+			if j.Attempt < j.MaxAttempts {
+				return errBoom
+			}
+			return nil
+		})
+		if err := job.Dispatch(ctx, db, "x"); err != nil {
+			t.Fatal(err)
+		}
+		stop := start(t, w)
+		eventually(t, "the second attempt", func() bool { return len(rows(t, db)) == 0 })
+		stop()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen) != 2 || seen[0].Name != "test.info" || seen[0].ID == 0 || seen[0].Attempt != 1 || seen[1].Attempt != 2 || seen[1].MaxAttempts != 2 {
+			t.Fatalf("handler saw %+v", seen)
+		}
+		if _, ok := queue.JobFrom(ctx); ok {
+			t.Fatal("JobFrom reported a job outside a handler")
+		}
+		want := fmt.Sprintf("msg=handled job=test.info job_id=%d attempt=2", seen[0].ID)
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("log =\n%s\nwant a record with %q", logs.String(), want)
+		}
+	})
+}
+
+func TestWithJobStandsInForTheWorker(t *testing.T) {
+	want := queue.RunningJob{ID: 7, Name: "test.info", Attempt: 2, MaxAttempts: 3}
+	ctx := queue.WithJob(t.Context(), want)
+	if got, ok := queue.JobFrom(ctx); !ok || got != want {
+		t.Fatalf("JobFrom = %+v, %v; want %+v", got, ok, want)
+	}
+	var logs lockedBuffer
+	logging.New(&logs).InfoContext(ctx, "handled")
+	if want := "msg=handled job=test.info job_id=7 attempt=2"; !strings.Contains(logs.String(), want) {
+		t.Fatalf("log = %s; want a record with %q", logs.String(), want)
+	}
+}
+
+// lockedBuffer collects log output from the worker's goroutines.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func TestShutdownReleasesRunningJob(t *testing.T) {
@@ -305,6 +394,33 @@ func TestReclaimsStaleJobsFirst(t *testing.T) {
 	})
 }
 
+func TestReclaimsJobsAbandonedWhileRunning(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		job := queue.MustJob[int]("test.later")
+		var got recorder[int]
+		w := newWorker(db)
+		queue.Handle(w, job, func(_ context.Context, n int) error {
+			got.add(n)
+			return nil
+		})
+		stop := start(t, w)
+		defer stop()
+		// A job another worker took and died with, after this worker last looked for such jobs.
+		job.Dispatch(ctx, db, 7)
+		eventually(t, "the job to run", func() bool { return len(got.list()) == 1 })
+		// The delay keeps this worker from taking it as a pending job first.
+		job.Dispatch(ctx, db, 8, queue.Delay(time.Hour))
+		if n, err := jobRows.Query(db).Where("status", "pending").Update(ctx, map[string]any{"status": "running", "attempts": 1, "reserved_until": time.Now().Add(-time.Second).UnixMilli()}); err != nil || n != 1 {
+			t.Fatalf("mark the job abandoned: %d rows, %v", n, err)
+		}
+		eventually(t, "the abandoned job to run", func() bool { return len(rows(t, db)) == 0 })
+		if !slices.Equal(got.list(), []int{7, 8}) {
+			t.Fatalf("handled %v", got.list())
+		}
+	})
+}
+
 func TestReclaimsJobsOfStoppedWorkers(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
@@ -333,7 +449,7 @@ func TestReclaimsJobsOfStoppedWorkers(t *testing.T) {
 		if !slices.Equal(got.list(), []int{1}) {
 			t.Fatalf("handled %v, want only the job with an attempt left", got.list())
 		}
-		if left := rows(t, db); !strings.Contains(left[0].LastError, "worker stopped") || left[0].Attempts != 2 {
+		if left := rows(t, db); !strings.Contains(left[0].LastError, "worker stopped") || left[0].Attempts != 2 || left[0].ReservedUntil != 0 {
 			t.Fatalf("row = %+v", left[0])
 		}
 	})

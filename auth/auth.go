@@ -94,7 +94,7 @@ func Authorize[R any](ctx context.Context, policy func(context.Context, User, R)
 	return policy(ctx, u, r)
 }
 
-// RevokeUser deletes every session and API token of the user; q may be the transaction that deletes the user or changes the password.
+// RevokeUser deletes every session and API token of the user; with the ctx of the transaction that deletes the user or changes the password, it takes part in it.
 func RevokeUser(ctx context.Context, q database.Executor, userID string) error {
 	if _, err := sessionRows.Query(q).Where("user_id", userID).Delete(ctx); err != nil {
 		return fmt.Errorf("auth: revoke sessions: %w", err)

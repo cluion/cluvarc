@@ -63,7 +63,7 @@ func (c *Config) Validate() error {
 // The system may clear that directory; set STORAGE_DIR to keep the files.
 func DefaultConfig() Config {
 	return Config{
-		HTTPAddr:        ":8080",
+		HTTPAddr:        "127.0.0.1:8080",
 		DBMaxOpenConns:  10,
 		ShutdownTimeout: 10 * time.Second,
 		StorageDir:      filepath.Join(os.TempDir(), "cluvarc-api"),

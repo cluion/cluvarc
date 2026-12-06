@@ -14,6 +14,7 @@ import (
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
+	"go.cluion.com/cluvarc/logging"
 )
 
 // reservationGrace is how long past its timeout a running job stays reserved before another worker may take it over.
@@ -21,6 +22,10 @@ const reservationGrace = time.Minute
 
 // claimBatch is how many candidate jobs one claim looks at.
 const claimBatch = 10
+
+// staleEvery is how often a worker looks for jobs that a stopped worker left running.
+// Such jobs are rare and wait out their reservation first, while the search reads the index entries of every finished job until vacuum removes them.
+const staleEvery = time.Second
 
 // Worker runs the jobs registered with Handle; it is a module whose Run processes jobs until ctx is canceled.
 type Worker struct {
@@ -30,6 +35,7 @@ type Worker struct {
 	poll        time.Duration
 	handlers    map[string]handler
 	errs        []error
+	lastStale   int64 // when claim last looked for abandoned jobs, in Unix milliseconds; only Run's goroutine uses it
 }
 
 type handler struct {
@@ -114,7 +120,18 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	slots := make(chan struct{}, w.concurrency)
 	var running sync.WaitGroup
-	defer running.Wait()
+	var mu sync.Mutex
+	busy := make(map[int64]bool)
+	w.log.InfoContext(ctx, "queue: worker started", "jobs", names, "concurrency", w.concurrency)
+	defer func() {
+		mu.Lock()
+		ids := slices.Sorted(maps.Keys(busy))
+		mu.Unlock()
+		// A job that ignores its canceled ctx keeps the process from stopping; its ID tells which one.
+		w.log.InfoContext(ctx, "queue: worker stopping", "running", ids)
+		running.Wait()
+		w.log.InfoContext(ctx, "queue: worker stopped")
+	}()
 	for {
 		select {
 		case slots <- struct{}{}:
@@ -132,8 +149,16 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 			continue
 		}
+		mu.Lock()
+		busy[r.ID] = true
+		mu.Unlock()
 		running.Go(func() {
-			defer func() { <-slots }()
+			defer func() {
+				mu.Lock()
+				delete(busy, r.ID)
+				mu.Unlock()
+				<-slots
+			}()
 			w.process(ctx, r)
 		})
 	}
@@ -160,9 +185,12 @@ func (w *Worker) claim(ctx context.Context, names []any) (record, bool, error) {
 	if err != nil {
 		return record{}, false, err
 	}
-	stale, err := q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, now).All(ctx)
-	if err != nil {
-		return record{}, false, err
+	var stale []record
+	if now-w.lastStale >= staleEvery.Milliseconds() {
+		w.lastStale = now
+		if stale, err = q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, now).All(ctx); err != nil {
+			return record{}, false, err
+		}
 	}
 	// Abandoned jobs go first; otherwise a busy queue would keep them waiting forever.
 	for _, r := range append(stale, ready...) {
@@ -181,6 +209,30 @@ func (w *Worker) claim(ctx context.Context, names []any) (record, bool, error) {
 	return record{}, false, nil
 }
 
+// RunningJob describes the job that a handler runs.
+type RunningJob struct {
+	ID          int64
+	Name        string
+	Attempt     int // 1 on the first run
+	MaxAttempts int
+}
+
+type runningKey struct{}
+
+// JobFrom returns the job that a handler's ctx belongs to; ok is false outside a job handler.
+// Records logged with that ctx carry the job's name, ID and attempt too.
+func JobFrom(ctx context.Context) (RunningJob, bool) {
+	j, ok := ctx.Value(runningKey{}).(RunningJob)
+	return j, ok
+}
+
+// WithJob returns a copy of ctx that carries job, as the ctx that the worker gives a handler does, so a handler can be tested without a worker.
+// JobFrom then returns job, and records logged with the ctx carry its name, ID and attempt.
+func WithJob(ctx context.Context, job RunningJob) context.Context {
+	ctx = context.WithValue(ctx, runningKey{}, job)
+	return logging.With(ctx, slog.String("job", job.Name), slog.Int64("job_id", job.ID), slog.Int("attempt", job.Attempt))
+}
+
 // process runs one claimed job and records the outcome.
 func (w *Worker) process(ctx context.Context, r record) {
 	h := w.handlers[r.Job]
@@ -190,11 +242,12 @@ func (w *Worker) process(ctx context.Context, r record) {
 	defer cancel()
 	if r.Attempts > h.cfg.maxAttempts {
 		log.ErrorContext(ctx, "queue: job abandoned by a stopped worker")
-		w.finish(bg, log, r, map[string]any{"status": statusFailed, "attempts": h.cfg.maxAttempts,
+		w.finish(bg, log, r, map[string]any{"status": statusFailed, "attempts": h.cfg.maxAttempts, "reserved_until": 0,
 			"last_error": "worker stopped before the job finished", "failed_at": time.Now().UnixMilli()})
 		return
 	}
 	runCtx, cancelRun := context.WithTimeout(ctx, h.cfg.timeout)
+	runCtx = WithJob(runCtx, RunningJob{ID: r.ID, Name: r.Job, Attempt: r.Attempts, MaxAttempts: h.cfg.maxAttempts})
 	err := runHandler(runCtx, h, r.Payload)
 	cancelRun()
 	now := time.Now()
@@ -212,7 +265,7 @@ func (w *Worker) process(ctx context.Context, r record) {
 			"available_at": now.UnixMilli(), "reserved_until": 0})
 	case isPermanent || r.Attempts >= h.cfg.maxAttempts:
 		log.ErrorContext(ctx, "queue: job failed", "error", err)
-		w.finish(bg, log, r, map[string]any{"status": statusFailed, "last_error": err.Error(), "failed_at": now.UnixMilli()})
+		w.finish(bg, log, r, map[string]any{"status": statusFailed, "reserved_until": 0, "last_error": err.Error(), "failed_at": now.UnixMilli()})
 	default:
 		delay := backoff(h.cfg.backoff, r.Attempts)
 		log.WarnContext(ctx, "queue: job failed; retrying", "error", err, "retry_in", delay)

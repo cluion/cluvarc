@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -16,51 +17,118 @@ import (
 	"go.cluion.com/cluvarc/validation"
 )
 
-// problem is an RFC 9457 problem details response body.
-type problem struct {
+// Problem is an error response before it is written: its status, a detail that is safe to show, and any field errors.
+type Problem struct {
+	Status int
+	Detail string
+	Errors validation.Errors
+}
+
+// ErrorRenderer writes an error response; RenderErrors makes the router use one.
+type ErrorRenderer func(w http.ResponseWriter, r *http.Request, p Problem) error
+
+// RenderErrors makes the router write every error response with render: errors from handlers and middleware, panics, paths and methods no route matches, and rejected cross-origin requests.
+// For an error from a handler, r is the request the handler received, so it carries what middleware added, such as the signed-in user.
+// render can fall back to WriteProblem, such as for API paths; if it fails or writes nothing, the router sends the problem response itself.
+func RenderErrors(render ErrorRenderer) RouterOption {
+	return func(t *table) {
+		if render == nil {
+			t.errs = append(t.errs, errors.New("web: RenderErrors: nil renderer"))
+			return
+		}
+		t.render = render
+	}
+}
+
+// problemBody is an RFC 9457 problem details response body.
+type problemBody struct {
 	Title  string            `json:"title"`
 	Status int               `json:"status"`
 	Detail string            `json:"detail,omitempty"`
 	Errors validation.Errors `json:"errors,omitempty"`
 }
 
-// writeProblem writes an application/problem+json response.
-func writeProblem(w http.ResponseWriter, status int, detail string, fields validation.Errors) error {
+// WriteProblem writes p as an RFC 9457 application/problem+json response, the router's default error response.
+func WriteProblem(w http.ResponseWriter, _ *http.Request, p Problem) error {
 	// Allow invalid UTF-8 so a detail built from client input can always be sent.
-	b, err := json.Marshal(problem{Title: http.StatusText(status), Status: status, Detail: detail, Errors: fields}, jsontext.AllowInvalidUTF8(true))
+	b, err := json.Marshal(problemBody{Title: http.StatusText(p.Status), Status: p.Status, Detail: p.Detail, Errors: p.Errors}, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
-		w.WriteHeader(status)
+		w.WriteHeader(p.Status)
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
+	w.WriteHeader(p.Status)
 	_, err = w.Write(b)
 	return err
 }
 
-// classify maps an error to a status, a client-safe detail and field errors; unknown errors become 500 with no detail.
-func classify(err error) (int, string, validation.Errors) {
+// writeError writes p with the router's renderer, if any, or as a problem response.
+func (t *table) writeError(w http.ResponseWriter, r *http.Request, p Problem) {
+	// Headers that describe the content the handler meant to send, or its caching, must not apply to the error.
+	for _, k := range [...]string{"Cache-Control", "ETag", "Last-Modified", "Content-Type", "Content-Length", "Content-Encoding", "Content-Disposition"} {
+		w.Header().Del(k)
+	}
+	if t.render != nil {
+		sw := &startWatch{ResponseWriter: w}
+		err := t.render(sw, r, p)
+		if err != nil {
+			t.log.ErrorContext(r.Context(), "web: error renderer failed", "status", p.Status, "error", err)
+		}
+		if sw.started {
+			return
+		}
+	}
+	if err := WriteProblem(w, r, p); err != nil {
+		t.log.DebugContext(r.Context(), "web: write error response", "error", err)
+	}
+}
+
+// startWatch records whether an error renderer started the response.
+type startWatch struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *startWatch) WriteHeader(code int) {
+	w.started = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *startWatch) Write(b []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *startWatch) FlushError() error {
+	w.started = true
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap gives http.ResponseController access to the underlying writer.
+func (w *startWatch) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// classify maps an error to a problem with a client-safe detail; unknown errors become 500 with no detail.
+func classify(err error) Problem {
 	var fields validation.Errors
 	if errors.As(err, &fields) {
-		return http.StatusUnprocessableEntity, "", fields
+		return Problem{Status: http.StatusUnprocessableEntity, Errors: fields}
 	}
 	var he *Error
 	if errors.As(err, &he) && he.Status >= 400 && he.Status <= 599 {
-		return he.Status, he.Detail, nil
+		return Problem{Status: he.Status, Detail: he.Detail}
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return http.StatusRequestEntityTooLarge, "request body is too large", nil
+		return Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large"}
 	}
-	return http.StatusInternalServerError, "", nil
+	return Problem{Status: http.StatusInternalServerError}
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
 // It also adds the security headers, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
 type rootHandler struct {
-	mux  *http.ServeMux
-	log  *slog.Logger
-	csrf *http.CrossOriginProtection
+	mux *http.ServeMux
+	t   *table
 }
 
 func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -69,13 +137,11 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := newRequestID()
 	w.Header().Set("X-Request-Id", id)
 	r = r.WithContext(logging.With(r.Context(), slog.String("request_id", id)))
-	if err := h.csrf.Check(r); err != nil {
-		if err := writeProblem(w, http.StatusForbidden, "cross-origin request rejected", nil); err != nil {
-			h.log.Debug("web: write error response", "error", err)
-		}
+	if err := h.t.csrf.Check(r); err != nil {
+		h.t.writeError(w, r, Problem{Status: http.StatusForbidden, Detail: "cross-origin request rejected"})
 		return
 	}
-	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, log: h.log}, r)
+	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, t: h.t, req: r}, r)
 }
 
 // newRequestID returns 32 hex digits from the runtime's ChaCha8 generator, which needs no system call per request.
@@ -93,7 +159,8 @@ func newRequestID() string {
 // Until a route matches, it replaces the mux's plain-text 404 and 405 replies with problem responses.
 type responseWriter struct {
 	http.ResponseWriter
-	log     *slog.Logger
+	t       *table
+	req     *http.Request
 	started bool
 	matched bool
 	muted   bool
@@ -102,9 +169,7 @@ type responseWriter struct {
 func (w *responseWriter) WriteHeader(code int) {
 	if !w.started && !w.matched && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
 		w.started, w.muted = true, true
-		if err := writeProblem(w.ResponseWriter, code, "", nil); err != nil {
-			w.log.Debug("web: write error response", "error", err)
-		}
+		w.t.writeError(w.ResponseWriter, w.req, Problem{Status: code})
 		return
 	}
 	// Informational 1xx headers, except 101, do not start the response.
@@ -140,18 +205,47 @@ func (w *responseWriter) FlushError() error {
 // Unwrap gives http.ResponseController access to the underlying writer.
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// endpoint adapts a route's handler chain to http.Handler and turns errors and panics into problem responses.
+// endpoint adapts a route's handler chain to http.Handler and turns errors and panics into error responses.
 type endpoint struct {
-	h   Handler
-	log *slog.Logger
+	h Handler
+	t *table
+}
+
+// reached holds the request as the route's own handler received it, so an error renderer sees what middleware added.
+type reached struct{ r *http.Request }
+
+type reachedKey struct{}
+
+// or returns the request the handler received, or r when there is no record.
+func (rc *reached) or(r *http.Request) *http.Request {
+	if rc == nil {
+		return r
+	}
+	return rc.r
+}
+
+// recordReached wraps a route's handler, inside its middleware, to fill the endpoint's reached.
+func recordReached(h Handler) Handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if rc, ok := r.Context().Value(reachedKey{}).(*reached); ok {
+			rc.r = r
+		}
+		return h(w, r)
+	}
 }
 
 func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rw, ok := w.(*responseWriter)
 	if !ok {
-		rw = &responseWriter{ResponseWriter: w, log: e.log}
+		rw = &responseWriter{ResponseWriter: w, t: e.t, req: r}
 	}
 	rw.matched = true
+	var rc *reached
+	if e.t.render != nil {
+		// Only a renderer needs it, so routers without one pay nothing per request.
+		rc = &reached{r: r}
+		r = r.WithContext(context.WithValue(r.Context(), reachedKey{}, rc))
+	}
 	defer func() {
 		p := recover()
 		if p == nil {
@@ -160,30 +254,33 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p == http.ErrAbortHandler {
 			panic(p)
 		}
-		e.log.ErrorContext(r.Context(), "web: handler panicked", "method", r.Method, "pattern", r.Pattern, "panic", p, "stack", string(debug.Stack()))
+		e.t.log.ErrorContext(r.Context(), "web: handler panicked", "method", r.Method, "pattern", r.Pattern, "panic", p, "stack", string(debug.Stack()))
 		if !rw.started {
-			e.write(rw, http.StatusInternalServerError, "", nil)
+			e.t.writeError(rw, rc.or(r), Problem{Status: http.StatusInternalServerError})
 		}
 	}()
 	if err := e.h(rw, r); err != nil {
-		e.fail(rw, r, err)
+		e.fail(rw, rc.or(r), err)
 	}
 }
 
 func (e endpoint) fail(w *responseWriter, r *http.Request, err error) {
+	log := e.t.log
 	if w.started {
-		e.log.WarnContext(r.Context(), "web: error after the response started", "method", r.Method, "pattern", r.Pattern, "error", err)
-		return
+		level := slog.LevelError
+		if r.Context().Err() != nil {
+			// The client went away, as it does when it stops a download or a stream; that is no failure of the app.
+			level = slog.LevelDebug
+		}
+		log.Log(r.Context(), level, "web: error after the response started; closing the connection", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
+		// The status, and maybe part of the body, are gone already; cutting the connection keeps a truncated response from looking complete.
+		panic(http.ErrAbortHandler)
 	}
-	status, detail, fields := classify(err)
-	if status >= http.StatusInternalServerError {
-		e.log.ErrorContext(r.Context(), "web: request failed", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
+	p := classify(err)
+	if p.Status >= http.StatusInternalServerError {
+		log.ErrorContext(r.Context(), "web: request failed", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
+	} else {
+		log.DebugContext(r.Context(), "web: request rejected", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "status", p.Status, "error", err)
 	}
-	e.write(w, status, detail, fields)
-}
-
-func (e endpoint) write(w http.ResponseWriter, status int, detail string, fields validation.Errors) {
-	if err := writeProblem(w, status, detail, fields); err != nil {
-		e.log.Debug("web: write error response", "error", err)
-	}
+	e.t.writeError(w, r, p)
 }

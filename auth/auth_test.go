@@ -60,6 +60,17 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 			}
 			return http.NewResponseController(w).Flush()
 		})
+		r.Post("/login-then-fail", func(w http.ResponseWriter, r *http.Request) error {
+			if err := a.sessions.Login(r.Context(), "9"); err != nil {
+				return err
+			}
+			if r.URL.Query().Has("hints") {
+				w.WriteHeader(http.StatusEarlyHints)
+			}
+			// Stands in for an error page written by middleware inside Sessions.Middleware.
+			http.Error(w, "something failed", http.StatusInternalServerError)
+			return nil
+		})
 		r.Group("", func(r *web.Router) {
 			r.Use(auth.SessionRequired)
 			r.Get("/session-only", func(w http.ResponseWriter, _ *http.Request) error {
@@ -160,6 +171,26 @@ func TestLoginBeforeFlushKeepsTheCookie(t *testing.T) {
 		rec := a.call(http.MethodPost, "/login-stream", nil, "")
 		if !rec.Flushed || len(rec.Result().Cookies()) != 1 {
 			t.Fatalf("flushed %v with cookies %v; want the session cookie", rec.Flushed, rec.Result().Cookies())
+		}
+	})
+}
+
+func TestFailedResponseAfterLoginSendsNoCookie(t *testing.T) {
+	run(t, func(t *testing.T, a app) {
+		rec := a.call(http.MethodPost, "/login-then-fail", nil, "")
+		if rec.Code != http.StatusInternalServerError || len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("login then 500 = %d with cookies %v; want no session cookie", rec.Code, rec.Result().Cookies())
+		}
+		// A recorder keeps the first status, so a real server shows that 103 Early Hints does not decide on the cookie.
+		srv := httptest.NewServer(a.h)
+		defer srv.Close()
+		resp, err := srv.Client().Post(srv.URL+"/login-then-fail?hints", "text/plain", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError || len(resp.Cookies()) != 0 {
+			t.Fatalf("login, 103, then 500 = %d with cookies %v; want no session cookie", resp.StatusCode, resp.Cookies())
 		}
 	})
 }
@@ -282,10 +313,16 @@ func TestTokens(t *testing.T) {
 		}
 
 		session := a.login(t, "8", nil)
-		for _, header := range []string{"Bearer", "Bearer ", "Basic " + plain, plain, "Bearer wrong", "Bearer " + plain + "x"} {
+		for _, header := range []string{"Bearer", "Bearer ", "bearer wrong", "Bearer " + plain + "x"} {
 			rec := a.call(http.MethodGet, "/me", session, header)
 			if rec.Code != 401 || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
 				t.Errorf("Authorization %q = %d; want 401 without falling back to the session", header, rec.Code)
+			}
+		}
+		// A scheme other than Bearer, such as a proxy's Basic, is not the app's to judge.
+		for _, header := range []string{"Basic " + plain, plain} {
+			if rec := a.call(http.MethodGet, "/me", session, header); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ID":"8"`) {
+				t.Errorf("Authorization %q = %d %s; want the session's user", header, rec.Code, rec.Body)
 			}
 		}
 
@@ -344,8 +381,8 @@ func TestRevokeUserInTransaction(t *testing.T) {
 		kept := a.login(t, "2", nil)
 		_, goneToken, _ := a.tokens.Issue(t.Context(), "1", "cli", 0)
 		_, keptToken, _ := a.tokens.Issue(t.Context(), "2", "cli", 0)
-		err := a.db.Transaction(t.Context(), func(tx *database.Tx) error {
-			return auth.RevokeUser(t.Context(), tx, "1")
+		err := a.db.Transaction(t.Context(), func(ctx context.Context) error {
+			return auth.RevokeUser(ctx, a.db, "1")
 		})
 		if err != nil {
 			t.Fatal(err)

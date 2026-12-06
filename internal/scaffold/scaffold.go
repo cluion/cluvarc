@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go/build"
+	"go/format"
 	"io"
 	"io/fs"
 	"maps"
@@ -117,7 +118,19 @@ func Make(root, kind, name, module string, now time.Time) ([]string, error) {
 	case "module":
 		out[dir+"/module.go"] = "module.go"
 	case "migration":
-		version := now.UTC().Format("20060102150405")
+		// Two migrations made in the same second would share a version, which the migrator refuses, so take the next free second.
+		existing, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir), "migrations"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		taken := func(version string) bool {
+			return slices.ContainsFunc(existing, func(e fs.DirEntry) bool { return strings.HasPrefix(e.Name(), version+"_") })
+		}
+		at := now.UTC()
+		for taken(at.Format("20060102150405")) {
+			at = at.Add(time.Second)
+		}
+		version := at.Format("20060102150405")
 		out[dir+"/migrations/"+version+"_"+n.Snake+".up.sql"] = "migration.up.sql"
 		out[dir+"/migrations/"+version+"_"+n.Snake+".down.sql"] = "migration.down.sql"
 		// A module that already has migrations has wired them up; adding migrations.go again would not compile.
@@ -161,6 +174,12 @@ func write(dst, name string, data any) error {
 	if err := t.Execute(&b, data); err != nil {
 		return fmt.Errorf("render %s: %w", name, err)
 	}
+	src := b.Bytes()
+	if strings.HasSuffix(dst, ".go") {
+		if src, err = format.Source(src); err != nil {
+			return fmt.Errorf("format %s: %w", name, err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -168,7 +187,7 @@ func write(dst, name string, data any) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(b.Bytes())
+	_, err = f.Write(src)
 	return errors.Join(err, f.Close())
 }
 

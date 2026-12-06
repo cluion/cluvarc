@@ -39,6 +39,10 @@ type validator interface {
 	Validate() error
 }
 
+type headerSetter interface {
+	SetHeader(h http.Header)
+}
+
 // Get registers a typed handler for GET, which also answers HEAD.
 // In is bound from path, query and header tags only, as GET handlers read no body; the package documentation has the details.
 func Get[In, Out any](r *Router, path string, fn func(context.Context, In) (Out, error), opts ...TypedOption) {
@@ -72,7 +76,7 @@ func typed[In, Out any](r *Router, method, path string, fn func(context.Context,
 }
 
 // newTyped analyzes In once at registration and returns the handler that binds, validates, calls fn and writes Out.
-// Fields tagged path, query or header come from those sources; other exported fields come from the JSON body.
+// Fields tagged path, query, header or form come from those sources; other exported fields come from the JSON body.
 // If In or *In has a Validate() error method, it runs after binding; return validation.Errors from it to get 422.
 func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption, maxBody int64) (Handler, error) {
 	if fn == nil {
@@ -100,6 +104,9 @@ func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Ou
 		return nil, err
 	}
 	_, validates := any((*In)(nil)).(validator)
+	_, setsHeader := any((*Out)(nil)).(headerSetter)
+	// When Out is itself a pointer, its own method set has the method.
+	_, ptrSetsHeader := any(*new(Out)).(headerSetter)
 	return func(w http.ResponseWriter, r *http.Request) error {
 		var in In
 		if err := b.bind(w, r, reflect.ValueOf(&in).Elem(), &cfg); err != nil {
@@ -113,6 +120,12 @@ func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Ou
 		out, err := fn(r.Context(), in)
 		if err != nil {
 			return err
+		}
+		switch {
+		case setsHeader:
+			any(&out).(headerSetter).SetHeader(w.Header())
+		case ptrSetsHeader:
+			any(out).(headerSetter).SetHeader(w.Header())
 		}
 		if noBody {
 			w.WriteHeader(cfg.status)

@@ -4,13 +4,23 @@
 //
 // Get, Post, Put, Patch and Delete register a func(context.Context, In) (Out, error), where In is a struct.
 // Fields tagged path, query or header are filled from the route wildcard, the query parameter or the request header of that name.
-// Other exported fields come from the JSON body; GET handlers read no body.
+// Fields tagged form come from an application/x-www-form-urlencoded or multipart/form-data body, whose other content, such as unknown fields and files, is ignored; another body gets 415.
+// Only Post, Put and Patch handlers have form fields, since net/http reads a form body only for those methods.
+// Without form tags, other exported fields come from the JSON body; GET handlers, and an In without such fields, read no body and ignore one that is sent.
 // A body that is not application/json gets 415, and one larger than the limit gets 413; see BodyLimit and RouteBodyLimit.
 // Invalid JSON, duplicate or unknown members and values of the wrong type get 400; AllowUnknownFields accepts unknown members.
 // A parameter that does not parse, is repeated or is not valid UTF-8 gets 400 too.
+// As browsers send them, an empty value leaves a field that is not a string at its zero value, and a bool field takes on as true.
 // If In or *In has a Validate() error method, it runs after binding, and returning validation.Errors from it gets 422 with the field errors.
 // Out is written as JSON with 200, or with the status that Status sets; with 204, Out must be struct{}.
+// If Out or *Out has a SetHeader(http.Header) method, it runs before the status is written, so Out can set headers such as Location or ETag.
 // An error the handler returns goes to the same error adapter as the errors of native handlers.
+// Bind gives native handlers the same binding, such as for a form whose handler renders HTML.
+//
+// # Errors
+//
+// A returned error becomes the response: validation.Errors gets 422 with the field errors, *Error its own status and detail, an *http.MaxBytesError 413, and any other error 500 with no detail.
+// By default errors are written as RFC 9457 application/problem+json; RenderErrors replaces that, such as with HTML error pages.
 package web
 
 import (
@@ -20,12 +30,14 @@ import (
 )
 
 // Handler handles a request; a returned error goes to the unified error adapter, which writes the error response.
+// An error returned after the handler has started the response can no longer be sent: it is logged and the connection is closed, so the client sees an incomplete response rather than a complete-looking one.
 type Handler func(w http.ResponseWriter, r *http.Request) error
 
 // Middleware wraps a handler; it can act before and after the next handler and sees the error it returns.
 type Middleware func(next Handler) Handler
 
-// Error is an HTTP error; Detail is shown to clients, while Err is the internal cause that is logged but never sent.
+// Error is an HTTP error; Detail is shown to clients, while Err is the internal cause that is never sent.
+// The cause is logged at error level for a 5xx status and at debug level otherwise.
 type Error struct {
 	Status int
 	Detail string

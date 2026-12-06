@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.cluion.com/cluvarc"
@@ -80,6 +81,7 @@ func (e executor) Dialect() *database.Dialect { return e.d }
 
 // Up applies every pending migration, module by module in source order, and returns those it applied.
 // When a migration fails, the ones before it stay applied and are returned with the error.
+// It applies nothing while a pending up file has only comments, such as the stub that cluvarc make migration writes.
 func (m *Migrator) Up(ctx context.Context) ([]Status, error) {
 	return m.session(ctx, func(conn *sql.Conn, entries []entry) ([]Status, error) {
 		if err := problems(entries); err != nil {
@@ -323,6 +325,12 @@ func filter(entries []entry, keep func(entry) bool) []entry {
 }
 
 func (m *Migrator) apply(ctx context.Context, conn *sql.Conn, todo []entry) ([]Status, error) {
+	// An up file with nothing but comments is almost always an unfinished stub, and applying it would lock its checksum.
+	for _, e := range todo {
+		if !hasStatements(e.file.up) {
+			return nil, fmt.Errorf("migration: %s has no SQL statements, only comments; write it before running it", e)
+		}
+	}
 	var done []Status
 	for _, e := range todo {
 		now := time.Now().UTC().Truncate(time.Second)
@@ -334,6 +342,16 @@ func (m *Migrator) apply(ctx context.Context, conn *sql.Conn, todo []entry) ([]S
 		done = append(done, e.Status)
 	}
 	return done, nil
+}
+
+// hasStatements reports whether script has a line that is neither blank nor a -- comment.
+func hasStatements(script string) bool {
+	for line := range strings.Lines(script) {
+		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "--") {
+			return true
+		}
+	}
+	return false
 }
 
 // step runs script and then bookkeep, in one transaction where the database can roll back schema changes.

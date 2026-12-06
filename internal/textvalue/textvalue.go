@@ -56,7 +56,11 @@ func Set(v reflect.Value, raw string) error {
 	case reflect.String:
 		v.SetString(raw)
 	case reflect.Bool:
+		// A checked HTML checkbox without a value attribute sends on.
 		b, err := strconv.ParseBool(raw)
+		if raw == "on" {
+			b, err = true, nil
+		}
 		if err != nil {
 			return errors.New("invalid bool")
 		}

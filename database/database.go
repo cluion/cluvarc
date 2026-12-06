@@ -8,11 +8,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"strconv"
+	"sync/atomic"
+	"time"
 
 	"go.cluion.com/cluvarc"
 )
 
-// Executor runs SQL; *DB and *Tx implement it, so the same code runs inside or outside a transaction.
+// Executor runs SQL; *DB implements it and takes part in the transaction that ctx carries, if any.
 type Executor interface {
 	Dialect() *Dialect
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -21,7 +25,7 @@ type Executor interface {
 }
 
 // DB is the database module: it pings in Start, so a bad connection fails startup, and closes the pool in Stop.
-// The embedded *sql.DB stays available for pool settings and hand-written SQL.
+// The embedded *sql.DB stays available for pool settings; its methods never take part in a transaction.
 type DB struct {
 	*sql.DB
 	dialect *Dialect
@@ -58,30 +62,101 @@ func (db *DB) Stop(context.Context) error {
 	return nil
 }
 
-// Tx is a transaction managed by DB.Transaction; only Transaction commits or rolls it back.
-type Tx struct {
-	tx      *sql.Tx
-	dialect *Dialect
+// ExecContext runs a statement, in the transaction ctx carries if there is one.
+func (db *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if t := db.tx(ctx); t != nil {
+		return t.ExecContext(ctx, query, args...)
+	}
+	return db.DB.ExecContext(ctx, query, args...)
 }
 
-// Dialect returns the database dialect.
-func (tx *Tx) Dialect() *Dialect { return tx.dialect }
-
-func (tx *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return tx.tx.ExecContext(ctx, query, args...)
+// QueryContext runs a query, in the transaction ctx carries if there is one.
+func (db *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if t := db.tx(ctx); t != nil {
+		return t.QueryContext(ctx, query, args...)
+	}
+	return db.DB.QueryContext(ctx, query, args...)
 }
 
-func (tx *Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return tx.tx.QueryContext(ctx, query, args...)
+// QueryRowContext runs a query that returns at most one row, in the transaction ctx carries if there is one.
+func (db *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if t := db.tx(ctx); t != nil {
+		return t.QueryRowContext(ctx, query, args...)
+	}
+	return db.DB.QueryRowContext(ctx, query, args...)
 }
 
-func (tx *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	return tx.tx.QueryRowContext(ctx, query, args...)
+// txKey keys the transaction of one DB in a context, so a transaction of another DB is never picked up.
+type txKey struct{ db *DB }
+
+// txState is a running transaction and the number of savepoints made in it so far.
+type txState struct {
+	*sql.Tx
+	savepoints atomic.Int64
+	// aborted holds why the transaction was rolled back before its fn returned.
+	aborted atomic.Pointer[error]
 }
 
-// Transaction runs fn in a transaction: it commits when fn returns nil and rolls back when fn returns an error or panics.
-// Pass tx to anything that should take part, since the transaction is not carried in ctx.
-func (db *DB) Transaction(ctx context.Context, fn func(tx *Tx) error) error {
+// abort rolls the whole transaction back when one of its savepoints failed.
+// The database may have ended the transaction already, as MySQL does after a deadlock; carrying on would run later statements outside it, each committed at once.
+func (t *txState) abort(cause error) {
+	t.aborted.CompareAndSwap(nil, &cause)
+	_ = t.Tx.Rollback()
+}
+
+func (db *DB) tx(ctx context.Context) *txState {
+	t, _ := ctx.Value(txKey{db}).(*txState)
+	return t
+}
+
+// Transaction runs fn in a transaction that fn's ctx carries: every query that db runs with that ctx, through tables, queries and the services that use them, takes part in it.
+// It commits when fn returns nil and rolls back when fn returns an error or panics.
+// With MaxAttempts it runs fn again after a deadlock or another error that IsRetryable recognizes.
+// Called with a ctx that already carries a transaction of db, it runs fn in a savepoint instead: an error undoes only fn's work, and the outer transaction carries on or rolls back as its own fn decides.
+// If the savepoint itself fails, such as after a MySQL deadlock, which ends the whole transaction, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
+// fn's ctx must not be used once fn returns, since its transaction has ended; queries with it then fail with sql.ErrTxDone.
+func (db *DB) Transaction(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error {
+	cfg := txConfig{attempts: 1}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.attempts < 1 {
+		return fmt.Errorf("database: MaxAttempts must be at least 1, got %d", cfg.attempts)
+	}
+	if t := db.tx(ctx); t != nil {
+		return t.savepoint(ctx, fn)
+	}
+	for attempt := 1; ; attempt++ {
+		err := db.runTx(ctx, fn)
+		if err == nil || attempt == cfg.attempts || !IsRetryable(err) {
+			return err
+		}
+		select {
+		case <-time.After(retryDelay(attempt)):
+		case <-ctx.Done():
+			return errors.Join(err, context.Cause(ctx))
+		}
+	}
+}
+
+// TxOption configures a Transaction.
+type TxOption func(*txConfig)
+
+type txConfig struct{ attempts int }
+
+// MaxAttempts runs a transaction up to n times, 1 by default, while it fails with an error that IsRetryable recognizes.
+// Each new attempt waits a little longer than the one before, with jitter, so the transactions that collided do not collide again.
+// fn then may run more than once: it should not change anything outside the transaction, such as by sending mail, and should reset at its start what it sets for the caller.
+// A nested Transaction does not retry, since on MySQL its error has already ended the whole transaction; the outermost Transaction retries when the error reaches it.
+func MaxAttempts(n int) TxOption { return func(c *txConfig) { c.attempts = n } }
+
+// retryDelay grows from 5–10ms before the second attempt up to 0.5–1s.
+func retryDelay(attempt int) time.Duration {
+	d := min(10*time.Millisecond<<min(attempt-1, 7), time.Second)
+	return d/2 + rand.N(d/2)
+}
+
+func (db *DB) runTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	sqlTx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("database: begin: %w", err)
@@ -93,8 +168,13 @@ func (db *DB) Transaction(ctx context.Context, fn func(tx *Tx) error) error {
 			_ = sqlTx.Rollback()
 		}
 	}()
-	err = fn(&Tx{tx: sqlTx, dialect: db.dialect})
+	t := &txState{Tx: sqlTx}
+	err = fn(context.WithValue(ctx, txKey{db}, t))
 	finished = true
+	// fn may return the ErrTxDone of a later query, which hides the cause, such as a deadlock that the caller retries on.
+	if cause := t.aborted.Load(); cause != nil && (err == nil || errors.Is(err, sql.ErrTxDone)) {
+		return fmt.Errorf("database: transaction rolled back: %w", *cause)
+	}
 	if err != nil {
 		// ErrTxDone means ctx was canceled and database/sql already rolled back.
 		if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
@@ -104,6 +184,48 @@ func (db *DB) Transaction(ctx context.Context, fn func(tx *Tx) error) error {
 	}
 	if err := sqlTx.Commit(); err != nil {
 		return fmt.Errorf("database: commit: %w", err)
+	}
+	return nil
+}
+
+// savepoint runs fn in a savepoint of t.
+func (t *txState) savepoint(ctx context.Context, fn func(ctx context.Context) error) error {
+	name := "cluvarc_" + strconv.FormatInt(t.savepoints.Add(1), 10)
+	if _, err := t.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		err = fmt.Errorf("database: savepoint: %w", err)
+		t.abort(err)
+		return err
+	}
+	// A canceled ctx must not stop the rollback; once database/sql has ended the transaction, it reports ErrTxDone.
+	rollback := func() error {
+		_, err := t.ExecContext(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name)
+		if errors.Is(err, sql.ErrTxDone) {
+			return nil
+		}
+		return err
+	}
+	finished := false
+	defer func() {
+		// A caller that recovers the panic keeps the transaction, so undo fn's work; the panic matters more than a failed rollback.
+		if !finished {
+			if err := rollback(); err != nil {
+				t.abort(fmt.Errorf("database: rollback to savepoint after a panic: %w", err))
+			}
+		}
+	}()
+	err := fn(ctx)
+	finished = true
+	if err != nil {
+		if rbErr := rollback(); rbErr != nil {
+			err = errors.Join(err, fmt.Errorf("database: rollback to savepoint, so the whole transaction was rolled back: %w", rbErr))
+			t.abort(err)
+		}
+		return err
+	}
+	if _, err := t.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		err = fmt.Errorf("database: release savepoint, so the whole transaction was rolled back: %w", err)
+		t.abort(err)
+		return err
 	}
 	return nil
 }

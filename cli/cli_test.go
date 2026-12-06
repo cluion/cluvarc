@@ -134,6 +134,10 @@ func TestMigrate(t *testing.T) {
 			t.Errorf("migrate %q = %q, %v; want %q", tt.args, out, err, tt.want)
 		}
 	}
+	// A failure is reported only as the error, not also as "nothing rolled back".
+	if out, err := run("rollback", "nope"); err == nil || out != "" {
+		t.Errorf("migrate rollback nope = %q, %v; want only an error", out, err)
+	}
 	for _, args := range [][]string{nil, {"rollback"}, {"rollback", "app", "0"}, {"rollback", "app", "x"}, {"down"}} {
 		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
 			t.Errorf("migrate %q = %v, want a usage error", args, err)
@@ -164,8 +168,8 @@ retry later', 1, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	out, err := run("failed", "5")
-	if err != nil || !strings.Contains(out, "mail.welcome  3") || !strings.Contains(out, "smtp: timeout retry later\n") || strings.Contains(out, "secret") {
-		t.Errorf("queue failed = %q, %v; want the job on one line without its payload", out, err)
+	if err != nil || !strings.Contains(out, "mail.welcome  3") || !strings.Contains(out, "smtp: timeout ...\n") || strings.Contains(out, "secret") {
+		t.Errorf("queue failed = %q, %v; want the first line of the error without the payload", out, err)
 	}
 	if out, err := run("retry", "1"); out != "job 1 will run again\n" || err != nil {
 		t.Errorf("queue retry 1 = %q, %v", out, err)
@@ -173,7 +177,41 @@ retry later', 1, 0)`); err != nil {
 	if _, err := run("retry", "1"); err == nil || errors.Is(err, cli.ErrUsage) {
 		t.Errorf("retrying a job that is no longer failed = %v, want a plain error", err)
 	}
-	for _, args := range [][]string{nil, {"failed", "0"}, {"retry"}, {"retry", "x"}, {"work"}} {
+	if _, err := run("retry"); err == nil || !strings.Contains(err.Error(), "needs one job id") {
+		t.Errorf("queue retry without an id = %v, want it to ask for the id", err)
+	}
+	if out, err := run("list"); err != nil || !strings.Contains(out, "1   mail.welcome  pending  0") {
+		t.Errorf("queue list = %q, %v; want the retried job", out, err)
+	}
+	if out, err := run("show", "1"); err != nil || !strings.Contains(out, "status:        pending") || !strings.Contains(out, `{"secret":"x"}`) {
+		t.Errorf("queue show 1 = %q, %v; want the job with its payload", out, err)
+	}
+	for range 2 {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO cluvarc_jobs (job, payload, status, attempts, available_at, reserved_until, last_error, failed_at, created_at)
+			VALUES ('mail.welcome', '{}', 'failed', 3, 0, 0, 'panic: nil map
+goroutine 7', 1, 1)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := run("show", "2"); err != nil || !strings.HasSuffix(out, "error:\n  panic: nil map\n  goroutine 7\n") {
+		t.Errorf("queue show 2 = %q, %v; want the whole error", out, err)
+	}
+	if out, err := run("forget", "2"); out != "job 2 deleted\n" || err != nil {
+		t.Errorf("queue forget 2 = %q, %v", out, err)
+	}
+	if _, err := run("forget", "1"); err == nil || err.Error() != "no failed job 1" {
+		t.Errorf("forgetting a job that has not failed = %v, want no failed job 1", err)
+	}
+	if _, err := run("show", "99"); err == nil || err.Error() != "no job 99" {
+		t.Errorf("queue show 99 = %v, want no job 99", err)
+	}
+	if out, err := run("flush"); out != "deleted 1 failed jobs\n" || err != nil {
+		t.Errorf("queue flush = %q, %v", out, err)
+	}
+	if out, err := run("failed"); out != "no failed jobs\n" || err != nil {
+		t.Errorf("queue failed after flush = %q, %v", out, err)
+	}
+	for _, args := range [][]string{nil, {"failed", "0"}, {"retry"}, {"retry", "x"}, {"retry", "1", "2"}, {"work"}, {"list", "0"}, {"list", "1", "2"}, {"show"}, {"forget", "x"}, {"flush", "x"}} {
 		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
 			t.Errorf("queue %q = %v, want a usage error", args, err)
 		}

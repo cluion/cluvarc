@@ -70,14 +70,11 @@ func (m *Module) Create(ctx context.Context, name, email, pw string) (User, erro
 		return User{}, err
 	}
 	u := User{Name: name, Email: strings.ToLower(email), PasswordHash: hash}
-	err = m.db.Transaction(ctx, func(tx *database.Tx) error {
-		if err := m.checkEmail(ctx, tx, u.Email, 0); err != nil {
-			return err
+	err = m.db.Transaction(ctx, func(ctx context.Context) error {
+		if err := users.Insert(ctx, m.db, &u); err != nil {
+			return emailTaken(err)
 		}
-		if err := users.Insert(ctx, tx, &u); err != nil {
-			return err
-		}
-		return SendWelcome.Dispatch(ctx, tx, Welcome{UserID: u.ID})
+		return SendWelcome.Dispatch(ctx, m.db, Welcome{UserID: u.ID})
 	})
 	if err != nil {
 		return User{}, err
@@ -104,12 +101,9 @@ func (m *Module) List(ctx context.Context, limit, offset int) ([]User, error) {
 // Update changes the user's name and email, or returns ErrNotFound; the password is left as it is.
 func (m *Module) Update(ctx context.Context, u User) (User, error) {
 	u.Email = strings.ToLower(u.Email)
-	if err := m.checkEmail(ctx, m.db, u.Email, u.ID); err != nil {
-		return User{}, err
-	}
 	n, err := users.Query(m.db).Where("id", u.ID).Update(ctx, map[string]any{"name": u.Name, "email": u.Email})
 	if err != nil {
-		return User{}, err
+		return User{}, emailTaken(err)
 	}
 	if n == 0 {
 		return User{}, ErrNotFound
@@ -119,24 +113,20 @@ func (m *Module) Update(ctx context.Context, u User) (User, error) {
 
 // Delete deletes the user and signs them out everywhere, or returns ErrNotFound.
 func (m *Module) Delete(ctx context.Context, id int64) error {
-	return m.db.Transaction(ctx, func(tx *database.Tx) error {
-		if err := notFound(users.Delete(ctx, tx, id)); err != nil {
+	return m.db.Transaction(ctx, func(ctx context.Context) error {
+		if err := notFound(users.Delete(ctx, m.db, id)); err != nil {
 			return err
 		}
-		return auth.RevokeUser(ctx, tx, strconv.FormatInt(id, 10))
+		return auth.RevokeUser(ctx, m.db, strconv.FormatInt(id, 10))
 	})
 }
 
-// checkEmail returns ErrEmailTaken when another user has the email; the unique index still guards against races.
-func (m *Module) checkEmail(ctx context.Context, q database.Executor, email string, self int64) error {
-	taken, err := users.Query(q).Where("email", email).WhereOp("id", database.Ne, self).Exists(ctx)
-	if err != nil {
-		return err
-	}
-	if taken {
+// emailTaken turns a violation of the unique index on email into ErrEmailTaken; unlike a check before writing, it holds when two requests race.
+func emailTaken(err error) error {
+	if database.IsUniqueViolation(err) {
 		return ErrEmailTaken
 	}
-	return nil
+	return err
 }
 
 // dummyHash is checked when no password is stored, so a login takes as long whether or not the email exists.
@@ -156,9 +146,9 @@ func (m *Module) Authenticate(ctx context.Context, email, pw string) (id int64, 
 	return u.ID, true, nil
 }
 
-// Exists reports whether the user exists; q may be the caller's transaction.
-func (m *Module) Exists(ctx context.Context, q database.Executor, id int64) (bool, error) {
-	return users.Query(q).Where("id", id).Exists(ctx)
+// Exists reports whether the user exists, in the caller's transaction if ctx carries one.
+func (m *Module) Exists(ctx context.Context, id int64) (bool, error) {
+	return users.Query(m.db).Where("id", id).Exists(ctx)
 }
 
 func notFound(err error) error {

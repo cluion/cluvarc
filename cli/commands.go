@@ -3,12 +3,15 @@ package cli
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
@@ -69,8 +72,7 @@ func Migrate(m *migration.Migrator) Command {
 				} else {
 					done, err = m.Up(ctx)
 				}
-				report(out, "applied", done)
-				return err
+				return report(out, "applied", done, err)
 			case args[0] == "status" && len(args) == 1:
 				return status(ctx, m, out)
 			case args[0] == "rollback" && (len(args) == 2 || len(args) == 3):
@@ -83,8 +85,7 @@ func Migrate(m *migration.Migrator) Command {
 					steps = n
 				}
 				done, err := m.Rollback(ctx, cluvarc.ModuleID(args[1]), steps)
-				report(out, "rolled back", done)
-				return err
+				return report(out, "rolled back", done, err)
 			}
 			return fmt.Errorf("%w: unknown migrate arguments %q", ErrUsage, args)
 		},
@@ -101,19 +102,21 @@ func status(ctx context.Context, m *migration.Migrator, out io.Writer) error {
 		if s.AppliedAt.IsZero() {
 			fmt.Fprintf(tw, "%s\t%s\n", s.State, s)
 		} else {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", s.State, s, s.AppliedAt.Local().Format("2006-01-02 15:04:05"))
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", s.State, s, s.AppliedAt.Local().Format(timeLayout))
 		}
 	}
 	return tw.Flush()
 }
 
-func report(out io.Writer, verb string, done []migration.Status) {
-	if len(done) == 0 {
+// report lists what a migrate command did, which may be part of the work when err is not nil, and returns err.
+func report(out io.Writer, verb string, done []migration.Status, err error) error {
+	if len(done) == 0 && err == nil {
 		fmt.Fprintf(out, "nothing %s\n", verb)
 	}
 	for _, s := range done {
 		fmt.Fprintf(out, "%s %s\n", verb, s)
 	}
+	return err
 }
 
 // Routes is the "route list" command, which lists r's routes sorted by path.
@@ -136,41 +139,94 @@ func Routes(r *web.Router) Command {
 	}
 }
 
-// Queue is the "queue" command, which lists failed jobs and makes them run again.
+// Queue is the "queue" command, which inspects jobs, runs failed ones again and deletes them.
 func Queue(db database.Executor) Command {
 	return Command{
 		Name: "queue",
 		Usage: []Usage{
 			{"failed [n]", "list the last n failed jobs, 20 by default"},
+			{"list [n]", "list the next n pending and running jobs, 20 by default"},
+			{"show <id>", "show one job with its payload and full error"},
 			{"retry <id>", "run a failed job again with a fresh set of attempts"},
+			{"forget <id>", "delete a failed job"},
+			{"flush", "delete every failed job"},
 		},
 		Run: func(ctx context.Context, args []string, out io.Writer) error {
-			switch {
-			case len(args) >= 1 && len(args) <= 2 && args[0] == "failed":
-				limit := 20
-				if len(args) == 2 {
-					n, err := strconv.Atoi(args[1])
-					if err != nil || n < 1 {
-						return fmt.Errorf("%w: the number of jobs must be positive, got %q", ErrUsage, args[1])
-					}
-					limit = n
-				}
-				return failed(ctx, db, limit, out)
-			case len(args) == 2 && args[0] == "retry":
-				id, err := strconv.ParseInt(args[1], 10, 64)
-				if err != nil || id < 1 {
-					return fmt.Errorf("%w: job id must be a positive number, got %q", ErrUsage, args[1])
-				}
-				if err := queue.Retry(ctx, db, id); err != nil {
+			if len(args) == 0 {
+				return fmt.Errorf("%w: queue needs a command: failed, list, show, retry, forget or flush", ErrUsage)
+			}
+			sub, rest := args[0], args[1:]
+			switch sub {
+			case "failed", "list":
+				limit, err := count(sub, rest)
+				if err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "job %d will run again\n", id)
+				if sub == "failed" {
+					return failed(ctx, db, limit, out)
+				}
+				return queued(ctx, db, limit, out)
+			case "show", "retry", "forget":
+				if len(rest) != 1 {
+					return fmt.Errorf("%w: queue %s needs one job id", ErrUsage, sub)
+				}
+				id, err := strconv.ParseInt(rest[0], 10, 64)
+				if err != nil || id < 1 {
+					return fmt.Errorf("%w: job id must be a positive number, got %q", ErrUsage, rest[0])
+				}
+				switch sub {
+				case "show":
+					return show(ctx, db, id, out)
+				case "retry":
+					err = queue.Retry(ctx, db, id)
+				default:
+					err = queue.Forget(ctx, db, id)
+				}
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("no failed job %d", id)
+				}
+				if err != nil {
+					return err
+				}
+				if sub == "retry" {
+					fmt.Fprintf(out, "job %d will run again\n", id)
+				} else {
+					fmt.Fprintf(out, "job %d deleted\n", id)
+				}
+				return nil
+			case "flush":
+				if len(rest) != 0 {
+					return fmt.Errorf("%w: queue flush takes no arguments", ErrUsage)
+				}
+				n, err := queue.Flush(ctx, db)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "deleted %d failed jobs\n", n)
 				return nil
 			}
-			return fmt.Errorf("%w: unknown queue arguments %q", ErrUsage, args)
+			return fmt.Errorf("%w: unknown queue command %q", ErrUsage, sub)
 		},
 	}
 }
+
+// count parses the optional number of jobs to list.
+func count(sub string, args []string) (int, error) {
+	switch len(args) {
+	case 0:
+		return 20, nil
+	case 1:
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 {
+			return 0, fmt.Errorf("%w: the number of jobs must be positive, got %q", ErrUsage, args[0])
+		}
+		return n, nil
+	}
+	return 0, fmt.Errorf("%w: queue %s takes at most one number", ErrUsage, sub)
+}
+
+// timeLayout shows local times with their offset, as the logs do.
+const timeLayout = "2006-01-02 15:04:05 -0700"
 
 func failed(ctx context.Context, db database.Executor, limit int, out io.Writer) error {
 	jobs, err := queue.Failed(ctx, db, limit)
@@ -184,8 +240,58 @@ func failed(ctx context.Context, db database.Executor, limit int, out io.Writer)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tJOB\tATTEMPTS\tFAILED AT\tERROR")
 	for _, j := range jobs {
-		// Payloads are left out: they can be large or hold personal data.
-		fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\n", j.ID, j.Job, j.Attempts, j.FailedAt.Local().Format("2006-01-02 15:04:05"), strings.Join(strings.Fields(j.Error), " "))
+		// Payloads are left out: they can be large or hold personal data; queue show prints one.
+		// Only the first line fits a row; a panic's stack trace follows it.
+		msg, rest, more := strings.Cut(j.Error, "\n")
+		if msg = strings.Join(strings.Fields(msg), " "); more && strings.TrimSpace(rest) != "" {
+			msg += " ..."
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\n", j.ID, j.Job, j.Attempts, j.FailedAt.Local().Format(timeLayout), msg)
 	}
 	return tw.Flush()
+}
+
+func queued(ctx context.Context, db database.Executor, limit int, out io.Writer) error {
+	jobs, err := queue.Queued(ctx, db, limit)
+	if err != nil {
+		return err
+	}
+	if len(jobs) == 0 {
+		fmt.Fprintln(out, "no pending or running jobs")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tJOB\tSTATUS\tATTEMPTS\tAVAILABLE AT")
+	for _, j := range jobs {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\n", j.ID, j.Job, j.Status, j.Attempts, j.AvailableAt.Local().Format(timeLayout))
+	}
+	return tw.Flush()
+}
+
+func show(ctx context.Context, db database.Executor, id int64, out io.Writer) error {
+	j, err := queue.Get(ctx, db, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("no job %d", id)
+	}
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "id:\t%d\njob:\t%s\nstatus:\t%s\nattempts:\t%d\n", j.ID, j.Job, j.Status, j.Attempts)
+	for _, t := range []struct {
+		name string
+		at   time.Time
+	}{{"created at", j.CreatedAt}, {"available at", j.AvailableAt}, {"reserved until", j.ReservedUntil}, {"failed at", j.FailedAt}} {
+		if !t.at.IsZero() {
+			fmt.Fprintf(tw, "%s:\t%s\n", t.name, t.at.Local().Format(timeLayout))
+		}
+	}
+	fmt.Fprintf(tw, "payload:\t%s\n", j.Payload)
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if j.Error != "" {
+		fmt.Fprintf(out, "error:\n  %s\n", strings.ReplaceAll(strings.TrimRight(j.Error, "\n"), "\n", "\n  "))
+	}
+	return nil
 }
