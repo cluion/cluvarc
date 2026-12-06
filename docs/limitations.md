@@ -36,7 +36,6 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 - `Table` supports one primary key, and has no joins, upserts, `FOR UPDATE` or aggregates other than `Count`.
   Write such queries with `DB`'s `ExecContext` and `QueryContext` and parameters, which take part in a transaction too.
-- `Transaction` uses the database's default isolation level and has no option for another. On PostgreSQL, `SET TRANSACTION ISOLATION LEVEL` as the transaction's first statement changes it; MySQL does not allow that inside a transaction.
 - `Insert` writes every mapped column, so a column default such as `DEFAULT now()` never applies; set the value in Go.
 - `Update` sets values only, not expressions such as `stock = stock + 1`, and `Where` methods take column names only, not expressions such as `lower(name)`. There is no `ILIKE`.
 - Embedded structs are mapped only when embedded by value; `db` fields of an embedded pointer are ignored.

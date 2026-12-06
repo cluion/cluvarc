@@ -617,3 +617,63 @@ func TestRetriesTransactionsThatLoseADeadlock(t *testing.T) {
 		}
 	})
 }
+
+func TestTransactionIsolation(t *testing.T) {
+	dbtest.Run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		dbtest.Exec(t, db, "CREATE TABLE iso_counters (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)")
+		dbtest.Exec(t, db, "INSERT INTO iso_counters (id, n) VALUES (1, 0)")
+		// rereads reports whether a transaction sees a change that another connection commits between two reads of the row.
+		rereads := func(opts ...database.TxOption) bool {
+			t.Helper()
+			var first, second int64
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if err := db.QueryRowContext(ctx, "SELECT n FROM iso_counters WHERE id = 1").Scan(&first); err != nil {
+					return err
+				}
+				if _, err := db.DB.ExecContext(ctx, "UPDATE iso_counters SET n = n + 1 WHERE id = 1"); err != nil {
+					return err
+				}
+				return db.QueryRowContext(ctx, "SELECT n FROM iso_counters WHERE id = 1").Scan(&second)
+			}, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return second != first
+		}
+		// SQLite ignores the level, and its readers keep writers from committing, so only the options are checked there.
+		if db.Dialect() != database.SQLite {
+			// PostgreSQL defaults to read committed, MySQL to repeatable read.
+			if got, want := rereads(), db.Dialect() == database.Postgres; got != want {
+				t.Errorf("default level sees the change = %v, want %v", got, want)
+			}
+			if !rereads(database.Isolation(sql.LevelReadCommitted)) {
+				t.Error("read committed does not see a committed change")
+			}
+			if rereads(database.Isolation(sql.LevelRepeatableRead)) {
+				t.Error("repeatable read sees a change committed after its first read")
+			}
+		}
+
+		nop := func(context.Context) error { return nil }
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if err := db.Transaction(ctx, nop, database.Isolation(sql.LevelSerializable)); err != nil {
+				return fmt.Errorf("nested at the same level: %w", err)
+			}
+			if err := db.Transaction(ctx, nop); err != nil {
+				return fmt.Errorf("nested without a level: %w", err)
+			}
+			if err := db.Transaction(ctx, nop, database.Isolation(sql.LevelReadCommitted)); err == nil {
+				return errors.New("a nested Transaction changed the isolation level")
+			}
+			return nil
+		}, database.Isolation(sql.LevelSerializable))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran := false
+		if err := db.Transaction(ctx, func(context.Context) error { ran = true; return nil }, database.Isolation(sql.LevelLinearizable)); err == nil || ran {
+			t.Fatalf("an unsupported level = %v, fn ran %v; want an error before fn runs", err, ran)
+		}
+	})
+}

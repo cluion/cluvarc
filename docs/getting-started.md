@@ -150,7 +150,7 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 Only the outermost `Transaction` retries, so its function may run more than once: send mail and call other services after it returns, not inside it.
 Locking rows in the same order everywhere, such as by ID, makes deadlocks rarer.
 
-A transaction runs at the database's default isolation level: READ COMMITTED on PostgreSQL and REPEATABLE READ on MySQL.
+A transaction runs at the database's default isolation level, READ COMMITTED on PostgreSQL and REPEATABLE READ on MySQL, unless `database.Isolation` sets another.
 Neither stops two transactions from reading the same row and then writing a value worked out from what they read, such as `seats_sold + qty` computed in Go: both commit, and one change is lost.
 Let the database decide instead, in one of these ways:
 
@@ -172,8 +172,9 @@ Let the database decide instead, in one of these ways:
 
   PostgreSQL writes the parameters as `$1`, `$2` and `$3`; `db.Dialect().Placeholder(n)` gives the one the database uses.
 - On PostgreSQL and MySQL, read the row with `SELECT ... FOR UPDATE`. Other transactions that read it the same way wait until yours ends.
-- On PostgreSQL, make `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` the first statement of the outermost `Transaction`, and pass `MaxAttempts`: of the transactions that conflict, PostgreSQL lets one commit and fails the others, which then run again.
-  It fails after another query and in a nested `Transaction`, and MySQL refuses it inside any transaction.
+- Pass `database.Isolation(sql.LevelSerializable)` and `MaxAttempts` to the outermost `Transaction`.
+  Of the transactions that conflict, one commits and the others fail and run again: PostgreSQL fails them with a serialization error, and MySQL, whose serializable reads lock the rows they read, with a deadlock.
+  A nested `Transaction` cannot change the level.
 
 On SQLite, the template's `_txlock=immediate` makes each transaction take the write lock when it begins, so transactions run one at a time and nothing is lost; the same code loses changes on PostgreSQL or MySQL.
 

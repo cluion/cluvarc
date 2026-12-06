@@ -92,6 +92,7 @@ type txKey struct{ db *DB }
 // txState is a running transaction and the number of savepoints made in it so far.
 type txState struct {
 	*sql.Tx
+	isolation  sql.IsolationLevel
 	savepoints atomic.Int64
 	// aborted holds why the transaction was rolled back before its fn returned.
 	aborted atomic.Pointer[error]
@@ -112,7 +113,7 @@ func (db *DB) tx(ctx context.Context) *txState {
 // Transaction runs fn in a transaction that fn's ctx carries: every query that db runs with that ctx, through tables, queries and the services that use them, takes part in it.
 // It commits when fn returns nil and rolls back when fn returns an error or panics.
 // With MaxAttempts it runs fn again after a deadlock or another error that IsRetryable recognizes.
-// It uses the database's default isolation level; on PostgreSQL, SET TRANSACTION ISOLATION LEVEL as fn's first statement changes it.
+// It uses the database's default isolation level unless Isolation sets another.
 // Called with a ctx that already carries a transaction of db, it runs fn in a savepoint instead: an error undoes only fn's work, and the outer transaction carries on or rolls back as its own fn decides.
 // If the savepoint itself fails, such as after a MySQL deadlock, which ends the whole transaction, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
 // fn's ctx must not be used once fn returns, since its transaction has ended; queries with it then fail with sql.ErrTxDone.
@@ -124,11 +125,19 @@ func (db *DB) Transaction(ctx context.Context, fn func(ctx context.Context) erro
 	if cfg.attempts < 1 {
 		return fmt.Errorf("database: MaxAttempts must be at least 1, got %d", cfg.attempts)
 	}
+	switch cfg.isolation {
+	case sql.LevelDefault, sql.LevelReadUncommitted, sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSerializable:
+	default:
+		return fmt.Errorf("database: Isolation takes read uncommitted, read committed, repeatable read or serializable, got %v", cfg.isolation)
+	}
 	if t := db.tx(ctx); t != nil {
+		if cfg.isolation != sql.LevelDefault && cfg.isolation != t.isolation {
+			return fmt.Errorf("database: a nested Transaction runs at its outer transaction's isolation level, %v, not %v", t.isolation, cfg.isolation)
+		}
 		return t.savepoint(ctx, fn)
 	}
 	for attempt := 1; ; attempt++ {
-		err := db.runTx(ctx, fn)
+		err := db.runTx(ctx, fn, cfg.isolation)
 		if err == nil || attempt == cfg.attempts || !IsRetryable(err) {
 			return err
 		}
@@ -143,7 +152,10 @@ func (db *DB) Transaction(ctx context.Context, fn func(ctx context.Context) erro
 // TxOption configures a Transaction.
 type TxOption func(*txConfig)
 
-type txConfig struct{ attempts int }
+type txConfig struct {
+	attempts  int
+	isolation sql.IsolationLevel
+}
 
 // MaxAttempts runs a transaction up to n times, 1 by default, while it fails with an error that IsRetryable recognizes.
 // Each new attempt waits a little longer than the one before, with jitter, so the transactions that collided do not collide again.
@@ -151,14 +163,20 @@ type txConfig struct{ attempts int }
 // A nested Transaction does not retry, since on MySQL its error has already ended the whole transaction; the outermost Transaction retries when the error reaches it.
 func MaxAttempts(n int) TxOption { return func(c *txConfig) { c.attempts = n } }
 
+// Isolation runs the transaction at level instead of the database's default: sql.LevelReadUncommitted, LevelReadCommitted, LevelRepeatableRead or LevelSerializable.
+// SQLite ignores it, since its transactions are always serializable.
+// Stricter levels fail more transactions with errors that IsRetryable recognizes, such as PostgreSQL's serialization failures, so add MaxAttempts.
+// A nested Transaction cannot change the level: one that asks for a level other than its outer transaction's returns an error.
+func Isolation(level sql.IsolationLevel) TxOption { return func(c *txConfig) { c.isolation = level } }
+
 // retryDelay grows from 5–10ms before the second attempt up to 0.5–1s.
 func retryDelay(attempt int) time.Duration {
 	d := min(10*time.Millisecond<<min(attempt-1, 7), time.Second)
 	return d/2 + rand.N(d/2)
 }
 
-func (db *DB) runTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	sqlTx, err := db.BeginTx(ctx, nil)
+func (db *DB) runTx(ctx context.Context, fn func(ctx context.Context) error, level sql.IsolationLevel) error {
+	sqlTx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: level})
 	if err != nil {
 		return fmt.Errorf("database: begin: %w", err)
 	}
@@ -169,7 +187,7 @@ func (db *DB) runTx(ctx context.Context, fn func(ctx context.Context) error) err
 			_ = sqlTx.Rollback()
 		}
 	}()
-	t := &txState{Tx: sqlTx}
+	t := &txState{Tx: sqlTx, isolation: level}
 	err = fn(context.WithValue(ctx, txKey{db}, t))
 	finished = true
 	// fn may return the ErrTxDone of a later query, which hides the cause, such as a deadlock that the caller retries on.
