@@ -12,6 +12,7 @@
 | 2 | The command line is wrong: an unknown command, a missing argument or a bad flag. The usage of the command follows the message. |
 
 Commands that run another program, such as `cluvarc test` or `cluvarc migrate`, exit with that program's code.
+When the App that an app's `serve`, `queue work` or `schedule run` runs fails, the error is logged next to the App's other records. Other errors, such as from `migrate`, a command of your own or loading the configuration, are printed as `app: <error>`.
 
 Flags may come before or after the other arguments, as `--flag value`, `--flag=value` or with a single dash.
 `--help` or `-h` after `new`, `make`, `dev` or `build` prints the command's usage and exits with 0.

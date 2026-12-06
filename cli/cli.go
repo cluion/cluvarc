@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+
+	"go.cluion.com/cluvarc"
 )
 
 // ErrUsage reports a command line that selects no command or gives a command the wrong arguments.
@@ -68,17 +70,35 @@ func Run(ctx context.Context, args []string, out io.Writer, cmds ...Command) err
 	return err
 }
 
-// Exit reports err and returns the exit code for os.Exit: 0 without an error, 2 for usage errors, which are printed as they are, and 1 for others, which are logged.
+// Exit reports err and returns the exit code for os.Exit: 0 without an error, 2 for usage errors, which are printed as they are, and 1 for others.
+// An error from the App that Serve or App ran is logged, next to the App's own records.
+// Any other error, such as from migrate, a queue command or a command of the app's own, is printed as "program: error", as a command line tool does.
 func Exit(log *slog.Logger, err error) int {
+	var re runError
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, ErrUsage):
 		fmt.Fprintln(os.Stderr, err)
 		return 2
+	case errors.As(err, &re):
+		log.Error(program()+" failed", "error", err)
+	default:
+		fmt.Fprintf(os.Stderr, "%s: %v\n", program(), err)
 	}
-	log.Error(program()+" failed", "error", err)
 	return 1
+}
+
+// runError marks an error from the App that Serve or App ran, which Exit logs.
+type runError struct{ error }
+
+func (e runError) Unwrap() error { return e.error }
+
+func run(ctx context.Context, app cluvarc.Runner) error {
+	if err := app.Run(ctx); err != nil {
+		return runError{err}
+	}
+	return nil
 }
 
 func help(out io.Writer, cmds []Command) error {

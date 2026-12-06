@@ -87,23 +87,33 @@ func TestRunHelpAndUsageErrors(t *testing.T) {
 	}
 }
 
+// failing is an App that fails at once.
+type failing struct{ err error }
+
+func (f failing) Run(context.Context) error { return f.err }
+
 func TestExit(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
+	served := cli.Run(t.Context(), nil, io.Discard, cli.Serve(failing{errors.New("database is down")}))
+	worked := cli.Run(t.Context(), []string{"queue", "work"}, io.Discard, cli.App("queue work", "run jobs", failing{errors.New("worker stopped")}))
 	for _, tt := range []struct {
 		err  error
 		want int
 	}{
 		{nil, 0},
 		{errors.Join(cli.ErrUsage, errors.New("bad")), 2},
-		{errors.New("database is down"), 1},
+		{served, 1},
+		{worked, 1},
+		{errors.New("no job 999"), 1},
 	} {
 		if got := cli.Exit(log, tt.err); got != tt.want {
 			t.Errorf("Exit(%v) = %d, want %d", tt.err, got, tt.want)
 		}
 	}
-	if !strings.Contains(logs.String(), "database is down") || strings.Contains(logs.String(), "bad") {
-		t.Errorf("log = %q; want only the failure logged, not the usage error", logs.String())
+	// Only the Apps' errors are logged; the others go to stderr as text.
+	if got := logs.String(); !strings.Contains(got, "database is down") || !strings.Contains(got, "worker stopped") || strings.Contains(got, "bad") || strings.Contains(got, "no job") {
+		t.Errorf("log = %q; want only the Apps' errors logged", got)
 	}
 }
 

@@ -30,7 +30,7 @@ func Serve(app cluvarc.Runner) Command {
 			if len(args) > 0 {
 				return fmt.Errorf("%w: serve takes no arguments", ErrUsage)
 			}
-			return app.Run(ctx)
+			return run(ctx, app)
 		},
 	}
 }
@@ -46,7 +46,7 @@ func App(name, text string, app cluvarc.Runner) Command {
 			if len(args) > 0 {
 				return fmt.Errorf("%w: %s takes no arguments", ErrUsage, name)
 			}
-			return app.Run(ctx)
+			return run(ctx, app)
 		},
 	}
 }

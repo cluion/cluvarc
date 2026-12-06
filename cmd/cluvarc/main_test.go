@@ -146,8 +146,8 @@ func TestNewProjectWorkflow(t *testing.T) {
 	edit(t, "bootstrap/app.go", "home.Routes(router)\n", "home.Routes(router)\n\trouter.Get(\"/health\", nil)\n")
 	must(t, "migrate", "status")
 	for _, args := range [][]string{{"serve"}, {"route", "list"}} {
-		if code, _, errOut := cluvarc(t, args...); code != 1 || !strings.Contains(errOut, "GET /health: nil handler") {
-			t.Errorf("cluvarc %s with a bad route = %d %q, want 1 and the route error", strings.Join(args, " "), code, errOut)
+		if code, _, errOut := cluvarc(t, args...); code != 1 || errOut != "app"+exe(runtime.GOOS)+": web: GET /health: nil handler\n" {
+			t.Errorf("cluvarc %s with a bad route = %d %q, want 1 and the route error as text", strings.Join(args, " "), code, errOut)
 		}
 	}
 	edit(t, "bootstrap/app.go", "\trouter.Get(\"/health\", nil)\n", "")
