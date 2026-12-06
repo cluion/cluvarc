@@ -32,6 +32,7 @@ type table struct {
 	log     *slog.Logger
 	render  ErrorRenderer
 	csrf    *http.CrossOriginProtection
+	cors    *cors
 	proxies []netip.Prefix
 	maxBody int64
 	routes  []route

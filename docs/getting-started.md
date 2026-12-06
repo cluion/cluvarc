@@ -246,7 +246,7 @@ Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
 - `web.TrustedOrigins("https://partner.example.com")` lets pages on those origins post, such as a partner's sign-up form:
   - It applies to every route. A trusted page on the same site, such as a sibling subdomain, also gets the user's session cookie sent along, so it can post every form the user can.
   - An origin is a lower-case scheme and host, with the port when it is not the default, and must match the browser's `Origin` header exactly.
-  - It adds no CORS headers: a script on those pages cannot read the responses, and the browser does not send requests that need a preflight, such as a `fetch` with a JSON body.
+  - It adds no CORS headers: a script on those pages cannot read the responses, and the browser does not send requests that need a preflight, such as a `fetch` with a JSON body. `web.CORS`, below, allows both.
 
 ## Frontend
 
@@ -272,6 +272,19 @@ export default defineConfig({
 
 Open the Vite address at `/app/`, such as `http://localhost:5173/app/`. Vite reloads the page for frontend changes; Go changes restart the app behind the proxy.
 Because the page and the API share the Vite origin, the router's cross-origin protection accepts the requests without extra settings.
+
+A frontend served from another origin, such as `https://app.example.com` calling `https://api.example.com`, needs CORS:
+
+```go
+router := web.NewRouter(log, web.CORS(web.CORSPolicy{
+	Origins:     []string{"https://app.example.com"},
+	Credentials: true, // lets fetch send the session cookie with credentials: "include"
+	MaxAge:      10 * time.Minute,
+}))
+```
+
+Scripts on those origins may then send any request to every route and read the response, and the router answers their preflight requests itself.
+The session cookie is `SameSite=Lax`, so browsers send it only when the page and the API are on the same site, such as two subdomains of `example.com`.
 
 For production, `npm run build` writes the files to `public/app/`.
 `emptyOutDir` deletes what that directory held before, so give each built app a directory of its own and keep other files out of it.

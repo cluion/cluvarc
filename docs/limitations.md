@@ -30,6 +30,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
   With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped, so add `auth.Throttle`; behind a reverse proxy, set `TrustedProxies`, or every client shares the proxy's count.
 - `TrustedProxies` reads `X-Forwarded-For` only, not the `Forwarded` header of RFC 7239, and keeps no other forwarded details, such as the original scheme.
+- `CORS` applies to every route and takes exact origins, with no wildcard. An API that every site may read needs a wrapper of its own around the router's handler, which also sees preflight requests no route matches.
 - No HSTS or Content-Security-Policy header is set by default; add them in a middleware when you serve HTML over HTTPS.
 
 ## Database
