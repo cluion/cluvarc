@@ -233,7 +233,7 @@ router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
 - Form fields are read for POST, PUT and PATCH, from urlencoded and multipart bodies. A checked box sends `on`, which a bool takes as true, and an empty input leaves a number at zero.
 - An input with `form` tags takes forms only: a JSON request gets 415, even if the fields also have `json` tags. Give a JSON API a route of its own.
 - A value the field's type cannot take, such as `ten` for an `int`, fails the whole request with 400 before `Validate` runs, and the parse error is only logged, at debug level. To show it next to the field with the other errors, bind a `string` and check it in `Validate`.
-- `r.FormFile` reads the uploaded files. Up to 1 MiB of them stays in memory and the rest in temporary files, which the router deletes when the handler returns. The body limit is 1 MiB; raise it for the upload routes only, in a group of their own, so every other route keeps the default:
+- `r.FormFile` reads the uploaded files; return its error as it is, and a request that is not a multipart form gets 415, one without the file 400. Up to 1 MiB of them stays in memory and the rest in temporary files, which the router deletes when the handler returns. The body limit is 1 MiB; raise it for the upload routes only, in a group of their own, so every other route keeps the default:
 
   ```go
   router.Group("/uploads", func(r *web.Router) {

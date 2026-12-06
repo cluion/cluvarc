@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,6 +110,42 @@ func TestStaticFallbackAndCacheControl(t *testing.T) {
 	}
 	if rec := request(h, http.MethodGet, "/app/events/5", ""); !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 		t.Errorf("fallback Content-Type = %q, want text/html", rec.Header().Get("Content-Type"))
+	}
+}
+
+// Files that do not exist yet, such as a frontend still being built, get a warning instead of an error.
+func TestStaticWarnsOfMissingFiles(t *testing.T) {
+	for name, tt := range map[string]struct {
+		fsys fs.FS
+		opts []web.StaticOption
+		want string
+	}{
+		"directory": {os.DirFS(filepath.Join(t.TempDir(), "dist")), nil, "static files not found"},
+		"fallback":  {fstest.MapFS{"app.js": {}}, []web.StaticOption{web.Fallback("index.html")}, "static fallback file not found"},
+		"present":   {fstest.MapFS{"index.html": {}}, []web.StaticOption{web.Fallback("index.html")}, ""},
+	} {
+		r, logs := newRouter()
+		r.Static("/app", tt.fsys, tt.opts...)
+		mustHandler(t, r)
+		if got := logs.String(); tt.want == "" && got != "" || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: log = %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// The app did not write the pattern that Static registers, so a conflict names the Static call.
+func TestStaticConflictsNameStatic(t *testing.T) {
+	for name, register := range map[string]func(r *web.Router){
+		"route first":  func(r *web.Router) { r.Get("/app/{rest...}", text("x")); r.Static("/app", fstest.MapFS{}) },
+		"static first": func(r *web.Router) { r.Static("/app", fstest.MapFS{}); r.Get("/app/{rest...}", text("x")) },
+		"static twice": func(r *web.Router) { r.Static("/app", fstest.MapFS{}); r.Static("/app", fstest.MapFS{}) },
+	} {
+		r, _ := newRouter()
+		register(r)
+		_, err := r.Handler()
+		if err == nil || !strings.Contains(err.Error(), `"GET /app/{path...}" (Static "/app")`) || strings.Contains(err.Error(), `(Static "/app") (Static`) {
+			t.Errorf("%s: Handler error = %v, want the Static pattern named once", name, err)
+		}
 	}
 }
 

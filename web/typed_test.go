@@ -98,6 +98,9 @@ func TestTypedRejectsBadRequests(t *testing.T) {
 		web.Get(r, "/events", echo[struct {
 			From time.Time `query:"from"`
 		}])
+		web.Post(r, "/events", echo[struct {
+			At time.Time `json:"at"`
+		}])
 	})
 	tests := []struct {
 		name        string
@@ -115,8 +118,10 @@ func TestTypedRejectsBadRequests(t *testing.T) {
 		{"field names are case sensitive", "PUT", "/users/1", "application/json", `{"Name":"Ada"}`, 400, `unknown field "Name"`},
 		{"wrong type", "PUT", "/users/1", "application/json", `{"name":1}`, 400, `field "name" has the wrong type`},
 		{"not an object", "PUT", "/users/1", "application/json", `[]`, 400, "request body must be a JSON object"},
+		{"null", "PUT", "/users/1", "application/json", `null`, 400, "request body must be a JSON object"},
 		{"trailing data", "PUT", "/users/1", "application/json", `{"name":"Ada"} {}`, 400, "request body is not valid JSON"},
-		{"duplicate member", "PUT", "/users/1", "application/json", `{"name":"Ada","name":"Bob"}`, 400, "request body is not valid JSON"},
+		{"duplicate member", "PUT", "/users/1", "application/json", `{"name":"Ada","name":"Bob"}`, 400, `duplicate field "name"`},
+		{"JSON time without RFC 3339", "POST", "/events", "application/json", `{"at":"2026-12-10T09:00:00"}`, 400, `field "at" has the wrong type; use RFC 3339, such as 2026-12-10T09:00:00Z`},
 		{"too large", "PUT", "/users/1", "application/json", `{"name":"` + strings.Repeat("a", 100) + `"}`, 413, "request body is too large"},
 		{"invalid path value", "PUT", "/users/abc", "application/json", `{"name":"Ada"}`, 400, `invalid path parameter "id"`},
 		{"invalid query value", "GET", "/pages?page=x", "", ``, 400, `invalid query parameter "page"`},
@@ -364,6 +369,32 @@ func TestBindInNativeHandler(t *testing.T) {
 	// The input names a wildcard that this route does not have: a mistake in the code, so 500.
 	if rec := form("/broken", "title=Hi"); rec.Code != 500 {
 		t.Errorf("mismatched input = %d %s, want 500", rec.Code, rec.Body)
+	}
+}
+
+// r.FormFile fails for a request that is not a multipart form or lacks the file; that is the client's mistake, not a server error.
+func TestFormFileErrorsAreClientErrors(t *testing.T) {
+	r, _ := newRouter()
+	r.Post("/upload", func(w http.ResponseWriter, req *http.Request) error {
+		_, _, err := req.FormFile("file")
+		return err
+	})
+	h := mustHandler(t, r)
+	for _, tt := range []struct {
+		contentType, body string
+		status            int
+		detail            string
+	}{
+		{"application/x-www-form-urlencoded", "note=hi", 415, "request body must be a multipart form"},
+		{"multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--b--\r\n", 400, "the form is missing a file"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(tt.body))
+		req.Header.Set("Content-Type", tt.contentType)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if p := decodeProblem(t, rec); rec.Code != tt.status || p.Detail != tt.detail {
+			t.Errorf("%s: %d %q, want %d %q", tt.contentType, rec.Code, p.Detail, tt.status, tt.detail)
+		}
 	}
 }
 

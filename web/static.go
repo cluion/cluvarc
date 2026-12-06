@@ -15,6 +15,7 @@ import (
 // A directory serves its index.html; a request for one without the final slash is redirected to add it, so links relative to the page work.
 // Directories are never listed, and paths with an element starting with a dot, such as .env, are never served.
 // A longer prefix takes its paths from a shorter one, so assets and the page around them can be served with different options.
+// A missing fsys root or Fallback file only gets a warning in the log, since a frontend may still be building; its paths get 404 until it exists.
 func (r *Router) Static(prefix string, fsys fs.FS, opts ...StaticOption) {
 	if fsys == nil {
 		r.fail(fmt.Errorf("web: static %q: nil file system", r.prefix+prefix))
@@ -31,9 +32,20 @@ func (r *Router) Static(prefix string, fsys fs.FS, opts ...StaticOption) {
 			return
 		}
 	}
+	if _, err := fs.Stat(fsys, "."); err != nil {
+		r.table.log.Warn("web: static files not found; their paths get 404 until they exist", "prefix", r.prefix+prefix, "error", err)
+	} else if s.fallback != "" {
+		if _, err := fs.Stat(fsys, s.fallback); err != nil {
+			r.table.log.Warn("web: static fallback file not found; paths without a file get 404 until it exists", "prefix", r.prefix+prefix, "error", err)
+		}
+	}
+	n := len(r.table.routes)
 	r.Get(prefix+"/{path...}", func(w http.ResponseWriter, req *http.Request) error {
 		return s.serve(w, req, fsys, req.PathValue("path"))
 	})
+	if len(r.table.routes) > n {
+		r.table.routes[n].static = r.prefix + prefix
+	}
 }
 
 // StaticOption configures Static.

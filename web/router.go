@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -47,6 +48,7 @@ type route struct {
 	path   string
 	h      Handler
 	mws    []Middleware
+	static string // the prefix of the Static call that added it
 }
 
 // NewRouter creates a Router; log receives server errors and panics from handlers.
@@ -221,7 +223,16 @@ func register(mux *http.ServeMux, rt route, t *table) (err error) {
 	// http.ServeMux panics on invalid or conflicting patterns; report them as errors instead.
 	defer func() {
 		if p := recover(); p != nil {
-			err = fmt.Errorf("web: %s %s: %s", rt.method, rt.path, registeredAt.ReplaceAllString(fmt.Sprint(p), ""))
+			msg := registeredAt.ReplaceAllString(fmt.Sprint(p), "")
+			// The app did not write Static's patterns, so name the Static call that added them.
+			seen := make(map[string]bool)
+			for _, o := range t.routes {
+				if q := strconv.Quote(o.method + " " + o.path); o.static != "" && !seen[q] {
+					seen[q] = true
+					msg = strings.ReplaceAll(msg, q, fmt.Sprintf("%s (Static %q)", q, o.static))
+				}
+			}
+			err = fmt.Errorf("web: %s %s: %s", rt.method, rt.path, msg)
 		}
 	}()
 	mux.Handle(rt.method+" "+rt.path, endpoint{h: t.chain(rt.h, rt.mws), t: t})

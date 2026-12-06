@@ -129,6 +129,13 @@ func classify(err error) (Problem, http.Header) {
 	if errors.As(err, &tooLarge) {
 		return Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large"}, nil
 	}
+	// Only reading the request's form returns these, such as r.FormFile.
+	if errors.Is(err, http.ErrNotMultipart) {
+		return Problem{Status: http.StatusUnsupportedMediaType, Detail: "request body must be a multipart form"}, nil
+	}
+	if errors.Is(err, http.ErrMissingFile) {
+		return Problem{Status: http.StatusBadRequest, Detail: "the form is missing a file"}, nil
+	}
 	return Problem{Status: http.StatusInternalServerError}, nil
 }
 

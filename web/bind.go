@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -329,9 +330,15 @@ func (b *binder) decode(w http.ResponseWriter, r *http.Request, in reflect.Value
 		target = reflect.New(b.bodyType).Elem()
 	}
 	body := http.MaxBytesReader(w, r.Body, cfg.maxBody)
-	if err := json.UnmarshalRead(body, target.Addr().Interface(), json.RejectUnknownMembers(!cfg.allowUnknown)); err != nil {
+	// Decoding into a pointer tells null, which would leave the input empty, from an object.
+	ptr := reflect.New(target.Addr().Type())
+	if err := json.UnmarshalRead(body, ptr.Interface(), json.RejectUnknownMembers(!cfg.allowUnknown)); err != nil {
 		return bodyError(err)
 	}
+	if ptr.Elem().IsNil() {
+		return NewError(http.StatusBadRequest, "request body must be a JSON object")
+	}
+	target.Set(ptr.Elem().Elem())
 	for i, idx := range b.bodyIdx {
 		in.Field(idx).Set(target.Field(i))
 	}
@@ -341,12 +348,15 @@ func (b *binder) decode(w http.ResponseWriter, r *http.Request, in reflect.Value
 func bodyError(err error) error {
 	var tooLarge *http.MaxBytesError
 	var semantic *json.SemanticError
+	var syntactic *jsontext.SyntacticError
 	detail := "request body is not valid JSON"
 	switch {
 	case errors.As(err, &tooLarge):
 		return &Error{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large", Err: err}
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		detail = "request body is empty or incomplete"
+	case errors.Is(err, jsontext.ErrDuplicateName) && errors.As(err, &syntactic):
+		detail = fmt.Sprintf("duplicate field %q", strings.ReplaceAll(strings.TrimPrefix(string(syntactic.JSONPointer), "/"), "/", "."))
 	case errors.As(err, &semantic) && semantic.JSONPointer == "":
 		detail = "request body must be a JSON object"
 	case errors.As(err, &semantic):
@@ -354,6 +364,8 @@ func bodyError(err error) error {
 		detail = fmt.Sprintf("field %q has the wrong type", field)
 		if errors.Is(err, json.ErrUnknownName) {
 			detail = fmt.Sprintf("unknown field %q", field)
+		} else if semantic.GoType == timeType {
+			detail += "; use RFC 3339, such as 2026-12-10T09:00:00Z"
 		}
 	}
 	return &Error{Status: http.StatusBadRequest, Detail: detail, Err: err}
