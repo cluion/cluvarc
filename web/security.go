@@ -3,6 +3,9 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
 )
 
 // RouterOption configures a Router.
@@ -11,14 +14,33 @@ type RouterOption func(*table)
 // TrustedOrigins lets browsers on these origins, such as "https://app.example.com", send state-changing requests.
 // Other cross-origin browser requests with methods other than GET, HEAD and OPTIONS are rejected with 403.
 // It applies to every route and adds no CORS headers; an origin must match the browser's Origin header exactly, in lower case.
+// Handler reports an origin that no browser sends, such as one with a wildcard or the scheme's default port.
 func TrustedOrigins(origins ...string) RouterOption {
 	return func(t *table) {
 		for _, o := range origins {
-			if err := t.csrf.AddTrustedOrigin(o); err != nil {
+			err := t.csrf.AddTrustedOrigin(o)
+			if err == nil {
+				err = checkOrigin(o)
+			}
+			if err != nil {
 				t.errs = append(t.errs, fmt.Errorf("web: TrustedOrigins: %w", err))
 			}
 		}
 	}
+}
+
+// checkOrigin rejects an origin that AddTrustedOrigin accepts but would never match, since browsers send it in another form.
+func checkOrigin(o string) error {
+	u, _ := url.Parse(o) // AddTrustedOrigin has parsed it
+	switch {
+	case strings.Contains(o, "*"):
+		return fmt.Errorf("invalid origin %q: wildcards are not supported; list each origin", o)
+	case strings.ContainsFunc(o, func(r rune) bool { return r >= utf8.RuneSelf || 'A' <= r && r <= 'Z' }):
+		return fmt.Errorf("invalid origin %q: browsers send it in lower case, with an internationalized host in punycode", o)
+	case u.Scheme == "http" && u.Port() == "80" || u.Scheme == "https" && u.Port() == "443":
+		return fmt.Errorf("invalid origin %q: browsers leave out the default port", o)
+	}
+	return nil
 }
 
 // BodyLimit sets the request body limit in bytes for every route, DefaultBodyLimit by default.

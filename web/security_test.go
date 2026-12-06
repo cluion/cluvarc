@@ -148,6 +148,26 @@ func TestRouterOptionErrors(t *testing.T) {
 	}
 }
 
+func TestTrustedOriginsThatNoBrowserSends(t *testing.T) {
+	for origin, ok := range map[string]bool{
+		"https://app.example.com":       true,
+		"http://127.0.0.1:38423":        true,
+		"https://app.example.com:8443":  true,
+		"https://xn--bcher-kva.example": true,
+		"HTTP://app.example.com":        false,
+		"https://App.example.com":       false,
+		"https://*.example.com":         false,
+		"https://app.example.com:443":   false,
+		"http://app.example.com:80":     false,
+		"https://bücher.example":        false,
+	} {
+		_, err := web.NewRouter(slog.New(slog.DiscardHandler), web.TrustedOrigins(origin)).Handler()
+		if ok != (err == nil) || err != nil && !strings.Contains(err.Error(), origin) {
+			t.Errorf("TrustedOrigins(%q): Handler error = %v, want accepted = %v", origin, err, ok)
+		}
+	}
+}
+
 // TestServerReadTimeoutStopsSlowBodies sends headers promising a body that never arrives.
 func TestServerReadTimeoutStopsSlowBodies(t *testing.T) {
 	readErr := make(chan error, 1)
