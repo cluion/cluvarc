@@ -34,12 +34,33 @@ func TestStaticServesFilesSafely(t *testing.T) {
 		t.Fatalf("range: status = %d, body = %q", rec.Code, rec.Body)
 	}
 
-	for _, target := range []string{"/assets/missing.js", "/assets/img", "/assets/", "/assets/.env", "/assets/img/.hidden"} {
+	for _, target := range []string{"/assets/missing.js", "/assets/img/", "/assets/.env", "/assets/img/.hidden"} {
 		rec := request(h, http.MethodGet, target, "")
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s status = %d, want 404", target, rec.Code)
 		}
 		decodeProblem(t, rec)
+	}
+}
+
+func TestStaticServesDirectoryIndex(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":      {Data: []byte("home")},
+		"docs/index.html": {Data: []byte("docs")},
+	}
+	r, _ := newRouter()
+	r.Static("", fsys)
+	h := mustHandler(t, r)
+
+	for target, want := range map[string]string{"/": "home", "/docs/": "docs"} {
+		rec := request(h, http.MethodGet, target, "")
+		if rec.Code != http.StatusOK || rec.Body.String() != want || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Fatalf("GET %s: status = %d, Content-Type = %q, body = %q", target, rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+		}
+	}
+	rec := request(h, http.MethodGet, "/docs?lang=en", "")
+	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/docs/?lang=en" {
+		t.Fatalf("GET /docs: status = %d, Location = %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
 

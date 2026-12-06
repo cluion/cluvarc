@@ -10,6 +10,7 @@ type RouterOption func(*table)
 
 // TrustedOrigins lets browsers on these origins, such as "https://app.example.com", send state-changing requests.
 // Other cross-origin browser requests with methods other than GET, HEAD and OPTIONS are rejected with 403.
+// It applies to every route and adds no CORS headers; an origin must match the browser's Origin header exactly, in lower case.
 func TrustedOrigins(origins ...string) RouterOption {
 	return func(t *table) {
 		for _, o := range origins {

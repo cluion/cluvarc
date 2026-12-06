@@ -200,15 +200,19 @@ The renderer may also redirect, such as a 401 to the login page.
 
 Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
 
-- A request other than GET, HEAD and OPTIONS gets 403 when the browser's `Sec-Fetch-Site` header says it comes from another site or origin, including a sibling subdomain.
+- A request other than GET, HEAD and OPTIONS gets 403 when the browser's `Sec-Fetch-Site` header says it comes from another site or origin, including a sibling subdomain or another port on the same host.
 - A browser that sends no `Sec-Fetch-Site` is checked by its `Origin` header against the request's `Host`, so a reverse proxy must pass the original `Host` on.
 - A request with neither header, such as from curl or another server, passes. The check protects the cookies of browser users, not an API that needs a token.
-- `web.TrustedOrigins` lets pages on other origins post.
+- `web.TrustedOrigins("https://partner.example.com")` lets pages on those origins post, such as a partner's sign-up form:
+  - It applies to every route. A trusted page on the same site, such as a sibling subdomain, also gets the user's session cookie sent along, so it can post every form the user can.
+  - An origin is a lower-case scheme and host, with the port when it is not the default, and must match the browser's `Origin` header exactly.
+  - It adds no CORS headers: a script on those pages cannot read the responses, and the browser does not send requests that need a preflight, such as a `fetch` with a JSON body.
 
 ## Frontend
 
 Cluvarc does not need Node.js. If you use a frontend that is built, such as Vue with Vite, run its dev server next to `cluvarc dev` and let it pass API requests to Go.
-Mount the API under one prefix in `bootstrap/app.go`, for example `router.Group("/api", home.Routes)`, then proxy that prefix:
+Mount the API under one prefix in `bootstrap/app.go`, for example `router.Group("/api", home.Routes)`, then proxy that prefix.
+This config builds the app for `/app/`, so the app's pages and the API never claim the same paths:
 
 ```js
 // web/vite.config.js
@@ -216,19 +220,41 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
+  base: '/app/',
   plugins: [vue()],
   server: {
-    proxy: { '/api': 'http://127.0.0.1:8080' },
+    // changeOrigin: false keeps the browser's Host header, which the router compares with Origin.
+    proxy: { '/api': { target: 'http://127.0.0.1:8080', changeOrigin: false } },
   },
-  build: { outDir: '../public', emptyOutDir: true },
+  build: { outDir: '../public/app', emptyOutDir: true },
 })
 ```
 
-Open the Vite address in the browser. Vite reloads the page for frontend changes; Go changes restart the app behind the proxy.
+Open the Vite address at `/app/`, such as `http://localhost:5173/app/`. Vite reloads the page for frontend changes; Go changes restart the app behind the proxy.
 Because the page and the API share the Vite origin, the router's cross-origin protection accepts the requests without extra settings.
 
-For production, `npm run build` writes the files to `public/`. Serve them from the app with `router.Static("", os.DirFS("public"))`; more specific routes such as `/api/...` still take precedence.
-`Static` serves files only; a single-page app that routes on the client needs hash routing, or a route of its own that returns `index.html`.
+For production, `npm run build` writes the files to `public/app/`.
+`emptyOutDir` deletes what that directory held before, so give each built app a directory of its own and keep other files out of it.
+Serve the app from Go:
+
+```go
+router.Static("/app", os.DirFS("public/app"))
+```
+
+`Static` answers `/app/` with `index.html`.
+An app that routes on the client, such as with Vue Router's history mode, needs `index.html` for its other paths too, so that reloading `/app/events/5` works.
+Serve its assets with `Static` and every other path under `/app/` with `index.html` instead:
+
+```go
+router.Static("/app/assets", os.DirFS("public/app/assets"))
+router.Get("/app/{path...}", func(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "no-cache") // a new release renames the assets it loads
+	http.ServeFileFS(w, r, os.DirFS("public/app"), "index.html")
+	return nil
+})
+```
+
+Files in Vite's own `web/public/` folder are copied next to `index.html`, where this route answers with the page; reference them from the code or `index.html` instead, so they are built into `assets/`.
 
 ## Test
 

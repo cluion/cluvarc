@@ -24,7 +24,8 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.
   A test that calls the handler with `httptest.NewRecorder` has no server, so the panic reaches the test and the package's later tests do not run; test such handlers through `httptest.NewServer`.
 - Native routes share the router's body limit; typed routes have `RouteBodyLimit`. `http.MaxBytesReader` in a native handler can only lower the limit, so a route for large uploads means raising `BodyLimit` for every native route.
-- `Static` serves files only. A single-page app that routes on the client needs hash routing, or a route of its own that returns `index.html`.
+- `Static` has no single-page app mode: an app that routes on the client needs a route of its own that returns `index.html`, as in [getting-started.md](getting-started.md#frontend).
+- `Static` sets no `Cache-Control`, so a browser may reuse an old `index.html` for a while after a release; set the header in a middleware or in the route that serves the page.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
   With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped; behind a reverse proxy, use a key function that reads the client address the proxy sets.
