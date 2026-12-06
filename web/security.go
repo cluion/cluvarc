@@ -63,6 +63,14 @@ func TrustedProxies(proxies ...string) RouterOption {
 	}
 }
 
+// ProxyRequestID keeps the X-Request-Id that a proxy named by TrustedProxies sends as the request's ID, so the proxy's log records and the app's share one ID.
+// The proxy must set the header on every request, replacing any the client sent, as nginx does with proxy_set_header X-Request-Id $request_id; otherwise clients choose their IDs.
+// A request from another address, or with an ID that is empty, longer than 128 bytes or not visible ASCII, gets a new ID.
+// Handler reports ProxyRequestID without TrustedProxies.
+func ProxyRequestID() RouterOption {
+	return func(t *table) { t.proxyID = true }
+}
+
 // parseProxy reads an address, or a network in CIDR notation.
 func parseProxy(s string) (netip.Prefix, error) {
 	if strings.Contains(s, "/") {

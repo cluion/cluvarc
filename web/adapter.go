@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
+	"strings"
 
 	"go.cluion.com/cluvarc/logging"
 	"go.cluion.com/cluvarc/validation"
@@ -131,7 +133,7 @@ func classify(err error) (Problem, http.Header) {
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
-// It also adds the security headers and any CORS headers, answers CORS preflight requests, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id and added to log records written with the request's context.
+// It also adds the security headers and any CORS headers, answers CORS preflight requests, rejects cross-origin browser requests that change state, and gives each request an ID, sent as X-Request-Id, added to log records written with the request's context and returned by RequestID.
 // Behind a trusted proxy, it sets RemoteAddr to the client's address.
 type rootHandler struct {
 	mux *http.ServeMux
@@ -140,10 +142,9 @@ type rootHandler struct {
 
 func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w.Header())
-	// ponytail: an X-Request-Id from a proxy is not trusted; add an option to keep it when a deployment needs end-to-end IDs.
-	id := newRequestID()
+	id := h.t.requestID(r)
 	w.Header().Set("X-Request-Id", id)
-	r = r.WithContext(logging.With(r.Context(), slog.String("request_id", id)))
+	r = r.WithContext(context.WithValue(logging.With(r.Context(), slog.String("request_id", id)), requestIDKey{}, id))
 	if len(h.t.proxies) > 0 {
 		r.RemoteAddr = h.t.clientAddr(r) // r is WithContext's copy, so the server's request keeps the proxy's address
 	}
@@ -155,6 +156,33 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, t: h.t, req: r}, r)
+}
+
+type requestIDKey struct{}
+
+// RequestID returns the ID of the request that ctx belongs to, as sent in its X-Request-Id response header, or "" for a context from elsewhere.
+// Show it on an error page, or pass it to work the request starts, so a report can be matched to the log records.
+func RequestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+// requestID returns the X-Request-Id of a request from a trusted proxy when ProxyRequestID is set and the ID is valid, or else a new ID.
+func (t *table) requestID(r *http.Request) string {
+	if !t.proxyID {
+		return newRequestID()
+	}
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	ids := r.Header.Values("X-Request-Id")
+	if err != nil || !t.trusted(ap.Addr()) || len(ids) == 0 {
+		return newRequestID()
+	}
+	// A proxy that adds its header after the client's puts it last.
+	id := ids[len(ids)-1]
+	if id == "" || len(id) > 128 || strings.ContainsFunc(id, func(c rune) bool { return c < '!' || c > '~' }) {
+		return newRequestID()
+	}
+	return id
 }
 
 // newRequestID returns 32 hex digits from the runtime's ChaCha8 generator, which needs no system call per request.

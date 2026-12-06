@@ -152,4 +152,6 @@ A command of your own is a `cli.Command` with a name, its usage and a `Run` func
 
 Every HTTP response has an `X-Request-Id` header.
 Log records written with the request's context, such as `log.ErrorContext(ctx, ...)` in a handler and the router's own error logs, include it as `request_id` when the logger comes from `logging.New`.
-An `X-Request-Id` sent by the client or a proxy is not used.
+Handlers read it with `web.RequestID(ctx)`, such as to show it on an error page.
+An `X-Request-Id` sent by a client is not used.
+Behind a proxy that sets one, such as nginx with `proxy_set_header X-Request-Id $request_id;`, add `web.ProxyRequestID()` next to `web.TrustedProxies`, and the app keeps the proxy's ID, so both logs share it.

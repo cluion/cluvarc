@@ -26,7 +26,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - A body limit is set for a router, a group or a typed route, not for one native route: give a native route a group of its own to raise its limit. `http.MaxBytesReader` in a handler can only lower it.
 - `Fallback` goes by the path alone: reloading a client route whose last element has a dot, such as `/app/users/ada.lovelace`, gets 404.
 - `Static` sends no `ETag`, and files from an `fs.FS` without modification times, such as `embed.FS`, get no `Last-Modified` either, so browsers download them again whenever `Cache-Control` makes them check.
-- An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.
+- The request ID does not follow work the request starts, such as a queued job; put `web.RequestID(ctx)` in the job's payload to log it there.
 - `RateLimit` counts in the process: counts reset on restart and each instance counts on its own.
   With `ClientIP` as the key, guesses spread over many addresses against one account are not stopped, so add `auth.Throttle`; behind a reverse proxy, set `TrustedProxies`, or every client shares the proxy's count.
 - `TrustedProxies` reads `X-Forwarded-For` only, not the `Forwarded` header of RFC 7239, and keeps no other forwarded details, such as the original scheme.

@@ -34,6 +34,7 @@ type table struct {
 	csrf    *http.CrossOriginProtection
 	cors    *cors
 	proxies []netip.Prefix
+	proxyID bool
 	maxBody int64
 	routes  []route
 	errs    []error
@@ -191,6 +192,9 @@ func (r *Router) Handler() (http.Handler, error) {
 		return t.handler, nil
 	}
 	errs := slices.Clone(t.errs)
+	if t.proxyID && len(t.proxies) == 0 {
+		errs = append(errs, errors.New("web: ProxyRequestID needs TrustedProxies to name the proxies"))
+	}
 	mux := http.NewServeMux()
 	for _, rt := range t.routes {
 		if err := register(mux, rt, t); err != nil {

@@ -264,6 +264,80 @@ func TestRequestIDIsSentAndLogged(t *testing.T) {
 	}
 }
 
+func TestRequestIDForHandlers(t *testing.T) {
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.RenderErrors(func(w http.ResponseWriter, r *http.Request, p web.Problem) error {
+		w.WriteHeader(p.Status)
+		_, err := io.WriteString(w, web.RequestID(r.Context()))
+		return err
+	}))
+	r.Get("/native", func(w http.ResponseWriter, r *http.Request) error {
+		_, err := io.WriteString(w, web.RequestID(r.Context()))
+		return err
+	})
+	web.Get(r, "/typed", func(ctx context.Context, _ struct{}) (string, error) { return web.RequestID(ctx), nil })
+	h := mustHandler(t, r)
+	for _, target := range []string{"/native", "/typed", "/missing"} {
+		rec := request(h, http.MethodGet, target, "")
+		if id := rec.Header().Get("X-Request-Id"); id == "" || !strings.Contains(rec.Body.String(), id) {
+			t.Errorf("GET %s: body = %q, want the request ID %q", target, rec.Body, id)
+		}
+	}
+	if id := web.RequestID(context.Background()); id != "" {
+		t.Errorf("RequestID outside a request = %q, want empty", id)
+	}
+}
+
+func TestProxyRequestID(t *testing.T) {
+	logs := &logBuffer{}
+	r := web.NewRouter(logging.New(logs), web.TrustedProxies("192.0.2.1"), web.ProxyRequestID())
+	r.Get("/", func(w http.ResponseWriter, r *http.Request) error { return errors.New("db down") })
+	h := mustHandler(t, r)
+	send := func(remote string, ids ...string) string {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		for _, id := range ids {
+			req.Header.Add("X-Request-Id", id)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Header().Get("X-Request-Id")
+	}
+	long := strings.Repeat("a", 128)
+	for _, tt := range []struct {
+		name, remote string
+		ids          []string
+		keep         string
+	}{
+		{"from the proxy", "192.0.2.1:4000", []string{"edge-42"}, "edge-42"},
+		{"the proxy's after the client's", "192.0.2.1:4000", []string{"client", "edge-43"}, "edge-43"},
+		{"128 bytes", "192.0.2.1:4000", []string{long}, long},
+		{"from a client", "198.51.100.7:4000", []string{"chosen"}, ""},
+		{"none", "192.0.2.1:4000", nil, ""},
+		{"empty", "192.0.2.1:4000", []string{""}, ""},
+		{"space", "192.0.2.1:4000", []string{"a b"}, ""},
+		{"not ASCII", "192.0.2.1:4000", []string{"é"}, ""},
+		{"too long", "192.0.2.1:4000", []string{long + "a"}, ""},
+	} {
+		got := send(tt.remote, tt.ids...)
+		if tt.keep != "" && got != tt.keep || tt.keep == "" && (len(got) != 32 || slices.Contains(tt.ids, got)) {
+			t.Errorf("%s: X-Request-Id = %q, want %q or a new ID", tt.name, got, tt.keep)
+		}
+	}
+	if !strings.Contains(logs.String(), "request_id=edge-42") {
+		t.Errorf("the failure log lacks the proxy's ID: %s", logs)
+	}
+
+	// TrustedProxies alone does not keep the proxy's ID.
+	r = web.NewRouter(slog.New(slog.DiscardHandler), web.TrustedProxies("192.0.2.1"))
+	h = mustHandler(t, r)
+	if got := send("192.0.2.1:4000", "edge-44"); got == "edge-44" {
+		t.Errorf("X-Request-Id = %q without ProxyRequestID, want a new ID", got)
+	}
+	if _, err := web.NewRouter(slog.New(slog.DiscardHandler), web.ProxyRequestID()).Handler(); err == nil || !strings.Contains(err.Error(), "TrustedProxies") {
+		t.Errorf("Handler error = %v, want one about TrustedProxies", err)
+	}
+}
+
 func TestErrorAfterResponseStartedClosesTheConnection(t *testing.T) {
 	tests := map[string]web.Handler{
 		"write": func(w http.ResponseWriter, r *http.Request) error {
