@@ -21,6 +21,8 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - A form's files are held in memory, within the body limit, and stay in `r.MultipartForm`. An upload too large for memory needs a native handler that reads `r.MultipartReader()` itself.
 - JSON member names must match the field's name or `json` tag exactly, as in `encoding/json/v2`: `{"Name":"Ada"}` does not fill a field tagged `json:"name"`.
 - Middleware sees the error a handler returns, but not the status code the error becomes.
+- To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.
+  A test that calls the handler with `httptest.NewRecorder` has no server, so the panic reaches the test and the package's later tests do not run; test such handlers through `httptest.NewServer`.
 - Native routes share the router's body limit; typed routes have `RouteBodyLimit`. `http.MaxBytesReader` in a native handler can only lower the limit, so a route for large uploads means raising `BodyLimit` for every native route.
 - `Static` serves files only. A single-page app that routes on the client needs hash routing, or a route of its own that returns `index.html`.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.

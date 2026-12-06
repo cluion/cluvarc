@@ -116,6 +116,7 @@ A handler returns an error, and the router writes the response:
 | Anything else | 500 with no detail; the error is logged |
 
 Responses are RFC 9457 `application/problem+json`.
+An error returned after the handler has written to the response, such as during a download, cannot change the status any more: the router logs it and closes the connection, so the client sees an incomplete response instead of one that looks complete.
 For HTML pages, `web.RenderErrors` renders every error response, 404 and 405 included, and `web.Bind` gives a native handler the typed handlers' form and JSON binding.
 
 Writes that must succeed or fail together run in a transaction:
