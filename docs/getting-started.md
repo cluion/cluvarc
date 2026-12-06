@@ -102,7 +102,7 @@ cluvarc make model Invoice --module=billing
    ```
 
 Modules may import each other only through a contract package, `modules/<name>/<name>contract`.
-Only `bootstrap` and `cmd` import module implementations. `cluvarc module check` reports anything else.
+Outside `modules/`, only `bootstrap` and `cmd` import module packages, contracts included. `cluvarc module check` reports anything else.
 
 ## Errors and transactions
 
@@ -207,6 +207,7 @@ router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
 ```
 
 - Form fields are read for POST, PUT and PATCH, from urlencoded and multipart bodies. A checked box sends `on`, which a bool takes as true, and an empty input leaves a number at zero.
+- A value the field's type cannot take, such as `ten` for an `int`, fails the whole request with 400 before `Validate` runs, and the parse error is only logged, at debug level. To show it next to the field with the other errors, bind a `string` and check it in `Validate`.
 - Uploaded files stay in memory, within the router's body limit of 1 MiB, and `r.FormFile` reads them. Raise `web.BodyLimit` for larger uploads.
 - A template that fails halfway has already sent what it wrote. Render into a buffer first when that matters.
 
@@ -302,8 +303,9 @@ cfg.DatabaseURL = config.Secret(databasetest.URL(t, database.Postgres, url))
 ```
 
 - With SQLite it is a file in the test's temporary directory.
-- With PostgreSQL it is a new schema, and with MySQL a new database, on the server that `TEST_DATABASE_URL` names; the test is skipped when that is not set. Its user needs the right to create and drop schemas or databases.
+- With PostgreSQL it is a new schema, and with MySQL a new database, on the server that `TEST_DATABASE_URL` names. Its user needs the right to create and drop schemas or databases.
 - It is dropped when the test ends, so tests, and the packages that `go test` runs at the same time, never see each other's data. Call it in each test that needs a database, then run the migrations.
+- With PostgreSQL or MySQL, set `TEST_DATABASE_URL` in the environment, CI included: `go test` does not read `.env`. Without it the test is skipped and `go test` still prints `ok`; `-v` lists skipped tests.
 
 ## Build and deploy
 

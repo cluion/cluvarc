@@ -49,8 +49,10 @@ func IdleTimeout(d time.Duration) SessionOption { return func(s *Sessions) { s.i
 // Lifetime ends a session this long after sign-in however active it is, DefaultLifetime by default.
 func Lifetime(d time.Duration) SessionOption { return func(s *Sessions) { s.lifetime = d } }
 
-// InsecureCookie lets the cookie travel over plain HTTP, for local development only.
+// InsecureCookie lets the cookie travel over plain HTTP, for local development and tests only.
 // The cookie is then named "session" instead of "__Host-session", since that prefix requires Secure.
+// Without it, Chromium, Firefox and Go's cookiejar still send the cookie to http://localhost and http://127.0.0.1, but WebKit does not.
+// No client sends it over plain HTTP to any other host, such as a LAN address or a made-up host in a test.
 func InsecureCookie() SessionOption {
 	return func(s *Sessions) { s.secure, s.cookie = false, "session" }
 }
