@@ -122,7 +122,7 @@ func parseHop(s string) (netip.Addr, bool) {
 }
 
 // BodyLimit sets the request body limit in bytes for every route, DefaultBodyLimit by default.
-// A typed route can set its own limit with RouteBodyLimit.
+// A group can set its own limit with Router.BodyLimit, and a typed route with RouteBodyLimit.
 func BodyLimit(n int64) RouterOption {
 	return func(t *table) {
 		if n <= 0 {

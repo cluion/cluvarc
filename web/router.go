@@ -21,10 +21,11 @@ type Route struct {
 // Registration errors are collected and reported by Handler, so a bad route never fails silently.
 // A Router is meant to be set up by one goroutine; Handler freezes it.
 type Router struct {
-	table  *table
-	prefix string
-	mws    []Middleware
-	routed bool
+	table   *table
+	prefix  string
+	mws     []Middleware
+	maxBody int64 // 0 uses the table's
+	routed  bool
 }
 
 type table struct {
@@ -91,7 +92,29 @@ func (r *Router) Group(prefix string, fn func(r *Router)) {
 		r.fail(fmt.Errorf("web: group %q: nil function", r.prefix+prefix))
 		return
 	}
-	fn(&Router{table: r.table, prefix: r.prefix + prefix, mws: slices.Clip(r.mws)})
+	fn(&Router{table: r.table, prefix: r.prefix + prefix, mws: slices.Clip(r.mws), maxBody: r.maxBody})
+}
+
+// BodyLimit sets the request body limit in bytes for the routes added here and in this router's groups, in place of the router-wide BodyLimit option.
+// It lets a group of upload routes take larger bodies while every other route keeps the default; a typed route's RouteBodyLimit still takes precedence.
+// Like Use, it must be called before any route or group is added here.
+func (r *Router) BodyLimit(n int64) {
+	r.checkOpen()
+	switch {
+	case r.routed:
+		r.fail(fmt.Errorf("web: BodyLimit in %q after routes were added; set it first", r.where()))
+	case n <= 0:
+		r.fail(fmt.Errorf("web: BodyLimit %d in %q must be positive", n, r.where()))
+	default:
+		r.maxBody = n
+	}
+}
+
+func (r *Router) bodyLimit() int64 {
+	if r.maxBody > 0 {
+		return r.maxBody
+	}
+	return r.table.maxBody
 }
 
 // Get registers a native handler for GET, which also answers HEAD.
@@ -117,7 +140,7 @@ func (r *Router) Handle(method, path string, h Handler) {
 		if h == nil {
 			return nil, errors.New("nil handler")
 		}
-		return limitBody(h, r.table.maxBody), nil
+		return limitBody(h, r.bodyLimit()), nil
 	})
 }
 

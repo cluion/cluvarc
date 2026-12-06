@@ -23,7 +23,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - Middleware sees the error a handler returns, but not the status code the error becomes.
 - To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.
   A test that calls the handler with `httptest.NewRecorder` has no server, so the panic reaches the test and the package's later tests do not run; test such handlers through `httptest.NewServer`.
-- Native routes share the router's body limit; typed routes have `RouteBodyLimit`. `http.MaxBytesReader` in a native handler can only lower the limit, so a route for large uploads means raising `BodyLimit` for every native route.
+- A body limit is set for a router, a group or a typed route, not for one native route: give a native route a group of its own to raise its limit. `http.MaxBytesReader` in a handler can only lower it.
 - `Static` has no single-page app mode: an app that routes on the client needs a route of its own that returns `index.html`, as in [getting-started.md](getting-started.md#frontend).
 - `Static` sets no `Cache-Control`, so a browser may reuse an old `index.html` for a while after a release; set the header in a middleware or in the route that serves the page.
 - An `X-Request-Id` sent by the client or a proxy is not used, and handlers cannot read the request ID except through log records written with the request's context.

@@ -25,7 +25,7 @@ func Status(code int) TypedOption {
 	return func(c *typedConfig) { c.status = code }
 }
 
-// RouteBodyLimit sets this route's request body limit in bytes, overriding the router's BodyLimit; larger bodies get 413.
+// RouteBodyLimit sets this route's request body limit in bytes, overriding the router's and the group's BodyLimit; larger bodies get 413.
 func RouteBodyLimit(n int64) TypedOption {
 	return func(c *typedConfig) { c.maxBody = n }
 }
@@ -71,7 +71,7 @@ func Delete[In, Out any](r *Router, path string, fn func(context.Context, In) (O
 
 func typed[In, Out any](r *Router, method, path string, fn func(context.Context, In) (Out, error), opts []TypedOption) {
 	r.add(method, path, func(full string) (Handler, error) {
-		return newTyped(method, full, fn, opts, r.table.maxBody)
+		return newTyped(method, full, fn, opts, r.bodyLimit())
 	})
 }
 

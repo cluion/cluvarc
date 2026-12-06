@@ -9,7 +9,7 @@
 // Without form tags, other exported fields come from the JSON body; GET handlers, and an In without such fields, read no body and ignore one that is sent.
 // A field tagged path, query, header or form is read only from there; a json tag on it applies only when the struct is written as JSON.
 // So an In with form fields takes no JSON body, even if every field also has a json tag: a JSON client needs a route of its own.
-// A body that is not application/json gets 415, and one larger than the limit gets 413; see BodyLimit and RouteBodyLimit.
+// A body that is not application/json gets 415, and one larger than the limit gets 413; see BodyLimit, Router.BodyLimit and RouteBodyLimit.
 // Invalid JSON, duplicate or unknown members and values of the wrong type get 400; AllowUnknownFields accepts unknown members.
 // A parameter that does not parse, is repeated or is not valid UTF-8 gets 400 too.
 // As browsers send them, an empty value leaves a field that is not a string at its zero value, and a bool field takes on as true.

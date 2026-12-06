@@ -138,6 +138,59 @@ func TestBodyLimits(t *testing.T) {
 	}
 }
 
+func TestGroupBodyLimit(t *testing.T) {
+	readAll := func(_ http.ResponseWriter, r *http.Request) error {
+		_, err := io.ReadAll(r.Body)
+		return err
+	}
+	type in struct {
+		Name string `json:"name"`
+	}
+	echo := func(_ context.Context, v in) (in, error) { return v, nil }
+	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(20))
+	r.Post("/small", readAll)
+	r.Group("/uploads", func(r *web.Router) {
+		r.BodyLimit(100)
+		r.Post("/native", readAll)
+		web.Post(r, "/typed", echo)
+		web.Post(r, "/typed-own", echo, web.RouteBodyLimit(30))
+		r.Group("/nested", func(r *web.Router) { r.Post("/native", readAll) })
+	})
+	r.Post("/after", readAll)
+	h := mustHandler(t, r)
+	large, huge := `{"name":"`+strings.Repeat("a", 30)+`"}`, `{"name":"`+strings.Repeat("a", 120)+`"}`
+	tests := []struct {
+		path, body string
+		want       int
+	}{
+		{"/small", large, 413},
+		{"/uploads/native", large, 200},
+		{"/uploads/native", huge, 413},
+		{"/uploads/typed", large, 200},
+		{"/uploads/typed-own", large, 413},
+		{"/uploads/nested/native", large, 200},
+		{"/after", large, 413},
+	}
+	for _, tt := range tests {
+		if rec := request(h, http.MethodPost, tt.path, tt.body); rec.Code != tt.want {
+			t.Errorf("POST %s with %d bytes = %d, want %d", tt.path, len(tt.body), rec.Code, tt.want)
+		}
+	}
+
+	r = web.NewRouter(slog.New(slog.DiscardHandler))
+	r.Group("/late", func(r *web.Router) {
+		r.Get("/", text("ok"))
+		r.BodyLimit(10)
+	})
+	r.Group("/zero", func(r *web.Router) { r.BodyLimit(0) })
+	_, err := r.Handler()
+	for _, want := range []string{`BodyLimit in "/late" after routes were added`, `BodyLimit 0 in "/zero"`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Handler error = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
 func TestRouterOptionErrors(t *testing.T) {
 	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(0), web.TrustedOrigins("not an origin"), nil,
 		web.TrustedProxies("10.0.0.0/33"), web.TrustedProxies("proxy.example"))
