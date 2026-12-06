@@ -85,8 +85,9 @@ Prints one `<module> -> <module>` line for each module that imports another.
 
 ## App commands
 
-`migrate`, `route list` and the `queue` and `schedule` commands belong to the app.
+`migrate`, `route list` and the `queue` and `schedule` commands belong to the app, as do the commands you add to it.
 `cluvarc` builds the app's main package, `./cmd/app` or the one `--app` names, and runs it with the same arguments.
+Any command that `cluvarc` does not know goes to the app when that package's directory exists, so `cluvarc user add` runs the app's `user add`; `go run ./cmd/app help` lists the app's commands.
 The binary offers the same commands on a server: `./app migrate up` there is `cluvarc migrate up` during development.
 
 | Command | What it does |
@@ -98,12 +99,14 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `route list` | Lists the routes, sorted by path. |
 | `queue work` | Runs only the queue worker. |
 | `queue list [n]` | Lists the next `n` pending and running jobs, 20 by default. |
+| `queue stats` | Counts the jobs of each name by status, with how long the oldest ready job has waited. A long wait means the workers fall behind, or none handles the name, such as after a job was renamed. |
 | `queue failed [n]` | Lists the last `n` failed jobs, 20 by default, with the first line of each error and without their payloads. |
 | `queue show <id>` | Shows one job with its payload and full error. |
 | `queue retry <id>` | Runs a failed job again with a fresh set of attempts. |
 | `queue forget <id>` | Deletes a failed job. |
 | `queue flush` | Deletes every failed job. |
 | `schedule run` | Runs only the scheduler. |
+| `schedule list` | Lists the tasks with their schedules and next run, in the scheduler's time zone. |
 
 A new project offers `serve`, `migrate` and `route list`. The queue and schedule commands exist when the app adds them, as `examples/api` does; [Background work](background.md) shows how.
 
@@ -121,13 +124,14 @@ commands := []cli.Command{
 	cli.App("queue work", "run queued jobs only", workerApp),
 	cli.Queue(db),
 	cli.App("schedule run", "run scheduled tasks only", scheduleApp),
+	cli.Schedule(tasks),
 }
 ```
 
 `cli.App` runs an App that registers only some modules, so one binary can serve HTTP, run the worker or run the scheduler on different machines.
 Build those Apps with the same options as the main one, so settings such as the shutdown timeout apply to every process.
 A command of your own is a `cli.Command` with a name, its usage and a `Run` function; returning an error that wraps `cli.ErrUsage` exits with 2.
-`cluvarc` forwards only the commands in the table above, so run your own with `go run ./cmd/app <command>` during development.
+`cluvarc` forwards it like the commands above.
 
 ## Common errors
 
@@ -146,7 +150,7 @@ A command of your own is a `cli.Command` with a name, its usage and a `Run` func
 | `cluvarc dev: build failed; the running app was not changed` | Fix the compile error that follows; the app restarts after the next successful build. |
 | `cluvarc dev: app exited (...); waiting for changes` | The app stopped by itself, often on a configuration error in its log. The next change starts it again. |
 | `DATABASE_URL is required; see .env.example` | Set `DATABASE_URL` in the environment or in `.env`. |
-| `unknown command "..."` | Run `help` for the list. App commands such as `queue work` exist only if the app adds them. |
+| `unknown command "..."` | Run `help` for the list. App commands such as `queue work` exist only if the app adds them. From `cluvarc`, the message comes from the app when the command went to it: `go run ./cmd/app help` lists the app's commands. |
 
 ## Requests and logs
 

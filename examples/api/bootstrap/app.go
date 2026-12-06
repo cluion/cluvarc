@@ -159,6 +159,7 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 		cli.App("queue work", "run queued jobs only", workerApp),
 		cli.Queue(db),
 		cli.App("schedule run", "run scheduled tasks only", scheduleApp),
+		cli.Schedule(tasks),
 	}
 	return &App{App: a, Server: server, Migrator: migrator, Commands: commands}, nil
 }

@@ -30,6 +30,7 @@ type Scheduler struct {
 
 type task struct {
 	name    string
+	spec    string // the schedule as it was given, for Tasks
 	sched   schedule
 	fn      func(context.Context) error
 	running atomic.Bool
@@ -61,13 +62,13 @@ func New(log *slog.Logger, opts ...Option) *Scheduler {
 // Cron runs fn at the times matched by a five-field cron expression such as "*/5 * * * *".
 func (s *Scheduler) Cron(name, expr string, fn func(context.Context) error) {
 	c, err := parseCron(expr)
-	s.add(name, c, err, fn)
+	s.add(name, expr, c, err, fn)
 }
 
 // Daily runs fn every day at a time such as "03:30".
 func (s *Scheduler) Daily(name, at string, fn func(context.Context) error) {
 	c, err := parseDaily(at)
-	s.add(name, c, err, fn)
+	s.add(name, "daily "+at, c, err, fn)
 }
 
 // Every runs fn every d, at the multiples of d since Go's zero time, so time.Hour runs on the hour, UTC.
@@ -77,12 +78,12 @@ func (s *Scheduler) Every(name string, d time.Duration, fn func(context.Context)
 	if d <= 0 {
 		err = fmt.Errorf("interval %s must be positive", d)
 	}
-	s.add(name, every(d), err, fn)
+	s.add(name, "every "+d.String(), every(d), err, fn)
 }
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
-func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.Context) error) {
+func (s *Scheduler) add(name, spec string, sched schedule, err error, fn func(context.Context) error) {
 	switch {
 	case !namePattern.MatchString(name):
 		err = fmt.Errorf("scheduler: invalid task name %q", name)
@@ -100,7 +101,7 @@ func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.
 		return
 	}
 	s.names[name] = true
-	s.tasks = append(s.tasks, &task{name: name, sched: sched, fn: fn})
+	s.tasks = append(s.tasks, &task{name: name, spec: spec, sched: sched, fn: fn})
 }
 
 // Next returns the first time after t at which the task named name runs, in the scheduler's time zone, or false if there is no such task.
@@ -112,6 +113,23 @@ func (s *Scheduler) Next(name string, t time.Time) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// Task describes a scheduled task, for commands that list them.
+type Task struct {
+	Name string
+	// Schedule is a cron expression such as "0 * * * *", or a daily time or interval such as "daily 03:00" or "every 5m0s".
+	Schedule string
+}
+
+// Tasks returns the tasks in the order they were added; Next tells when each runs.
+// A task whose setup failed is left out; Start reports why.
+func (s *Scheduler) Tasks() []Task {
+	out := make([]Task, len(s.tasks))
+	for i, tk := range s.tasks {
+		out[i] = Task{Name: tk.name, Schedule: tk.spec}
+	}
+	return out
 }
 
 // ID returns "framework.scheduler", so an App can register only one Scheduler.

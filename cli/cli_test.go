@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/cli"
@@ -17,6 +19,7 @@ import (
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/internal/dbtest"
 	"go.cluion.com/cluvarc/queue"
+	"go.cluion.com/cluvarc/scheduler"
 	"go.cluion.com/cluvarc/web"
 )
 
@@ -162,6 +165,9 @@ func TestQueue(t *testing.T) {
 	if out, err := run("failed"); out != "no failed jobs\n" || err != nil {
 		t.Errorf("queue failed with none = %q, %v", out, err)
 	}
+	if out, err := run("stats"); out != "no jobs\n" || err != nil {
+		t.Errorf("queue stats with none = %q, %v", out, err)
+	}
 	if _, err := db.ExecContext(t.Context(), `INSERT INTO cluvarc_jobs (job, payload, status, attempts, available_at, reserved_until, last_error, failed_at, created_at)
 		VALUES ('mail.welcome', '{"secret":"x"}', 'failed', 3, 0, 0, 'smtp: timeout
 retry later', 1, 0)`); err != nil {
@@ -182,6 +188,9 @@ retry later', 1, 0)`); err != nil {
 	}
 	if out, err := run("list"); err != nil || !strings.Contains(out, "1   mail.welcome  pending  0") {
 		t.Errorf("queue list = %q, %v; want the retried job", out, err)
+	}
+	if out, err := run("stats"); err != nil || !strings.HasPrefix(out, "JOB           PENDING  RUNNING  FAILED  LONGEST WAIT\nmail.welcome  1        0        0       ") {
+		t.Errorf("queue stats = %q, %v; want the retried job counted as pending", out, err)
 	}
 	if out, err := run("show", "1"); err != nil || !strings.Contains(out, "status:        pending") || !strings.Contains(out, `{"secret":"x"}`) {
 		t.Errorf("queue show 1 = %q, %v; want the job with its payload", out, err)
@@ -211,7 +220,14 @@ goroutine 7', 1, 1)`); err != nil {
 	if out, err := run("failed"); out != "no failed jobs\n" || err != nil {
 		t.Errorf("queue failed after flush = %q, %v", out, err)
 	}
-	for _, args := range [][]string{nil, {"failed", "0"}, {"retry"}, {"retry", "x"}, {"retry", "1", "2"}, {"work"}, {"list", "0"}, {"list", "1", "2"}, {"show"}, {"forget", "x"}, {"flush", "x"}} {
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO cluvarc_jobs (job, payload, status, attempts, available_at, reserved_until, last_error, failed_at, created_at)
+		VALUES ('mail.later', '{}', 'pending', 0, 4102444800000, 0, '', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("stats"); err != nil || !strings.Contains(out, "\nmail.later    1        0        0       -\n") {
+		t.Errorf("queue stats = %q, %v; want no wait for a job that is not ready", out, err)
+	}
+	for _, args := range [][]string{nil, {"failed", "0"}, {"retry"}, {"retry", "x"}, {"retry", "1", "2"}, {"work"}, {"list", "0"}, {"list", "1", "2"}, {"show"}, {"forget", "x"}, {"flush", "x"}, {"stats", "x"}} {
 		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
 			t.Errorf("queue %q = %v, want a usage error", args, err)
 		}
@@ -230,6 +246,29 @@ func TestRoutes(t *testing.T) {
 	}
 	if want := "GET   /health\nPOST  /users\nGET   /users\n"; out.String() != want {
 		t.Errorf("route list =\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+func TestSchedule(t *testing.T) {
+	s := scheduler.New(slog.New(slog.DiscardHandler), scheduler.In(time.FixedZone("UTC+5:45", (5*60+45)*60)))
+	noop := func(context.Context) error { return nil }
+	s.Daily("report.daily", "09:00", noop)
+	s.Every("cache.refresh", 5*time.Minute, noop)
+	s.Cron("broken", "x", noop)
+	var out bytes.Buffer
+	if err := cli.Run(t.Context(), []string{"schedule", "list"}, &out, cli.Schedule(s)); err != nil {
+		t.Fatal(err)
+	}
+	// Next runs are shown in the scheduler's time zone; a task whose setup failed is not listed.
+	want := regexp.MustCompile(`^TASK           SCHEDULE     NEXT RUN
+report\.daily   daily 09:00  \d{4}-\d\d-\d\d 09:00:00 \+0545
+cache\.refresh  every 5m0s   \d{4}-\d\d-\d\d \d\d:\d[05]:00 \+0545
+$`)
+	if !want.MatchString(out.String()) {
+		t.Errorf("schedule list =\n%s", out.String())
+	}
+	if err := cli.Run(t.Context(), []string{"schedule", "list", "x"}, io.Discard, cli.Schedule(s)); !errors.Is(err, cli.ErrUsage) {
+		t.Errorf("schedule list x = %v, want a usage error", err)
 	}
 }
 

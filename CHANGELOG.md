@@ -18,12 +18,12 @@ The first public preview.
 - Validation rules that compose and return field errors.
 - Database: connections for PostgreSQL, MySQL and SQLite, transactions carried in the context with savepoints for nesting, a choice of isolation level and `AfterCommit` for work that waits for the commit, typed tables with database defaults and upserts, a parameterized query builder with row locks, increments and case-insensitive matching, checks for unique and foreign key violations, transactions that retry after a deadlock, and `databasetest`, which gives each test an empty database of its own.
 - Per-module SQL migrations with checksums, status and rollback.
-- Typed events; a database-backed queue with retries, backoff, job details in the handler's context (`WithJob` sets them in tests), `Drain` and `Pending` for tests, and commands to inspect, retry and delete jobs; and a scheduler with cron, daily and fixed-interval schedules, whose replicas can share the tasks through the database so each time runs once, and `Next` to check a schedule in tests.
+- Typed events; a database-backed queue with retries, backoff, job details in the handler's context (`WithJob` sets them in tests), `Drain` and `Pending` for tests, and commands to inspect, count, retry and delete jobs; and a scheduler with cron, daily and fixed-interval schedules, whose replicas can share the tasks through the database so each time runs once, and `Next` to check a schedule in tests.
 - An in-memory cache with `Remember`, and a local file store confined to one directory, whose files `http.ServeContent` can send with range and conditional requests.
 - Authentication: database sessions with flash messages and "remember me", API tokens, roles kept with each session and token, typed authorization policies, a redirect to the sign-in page that returns to the page afterwards, Argon2id password hashing and a per-account limit on sign-in attempts shared through the database.
 - `log/slog` loggers with request IDs, which handlers can read and a trusted proxy can supply, and redaction of sensitive fields.
-- App commands: `serve`, `migrate`, `route list`, and `queue` and `schedule` commands an app can add.
-- The `cluvarc` tool: `new`, `make`, `dev`, `test`, `build`, and `module list`, `check` and `graph` to enforce module boundaries.
+- App commands: `serve`, `migrate`, `route list`, and `queue` and `schedule` commands an app can add, such as `schedule list` with each task's next run.
+- The `cluvarc` tool: `new`, `make`, `dev`, `test`, `build`, `module list`, `check` and `graph` to enforce module boundaries, and the app's commands, its own included, forwarded to the app.
 - Examples: an API with accounts, sessions, tokens, policies, events, a queue and a scheduler, and a modular app with module contracts.
 - Documentation: getting started, background work, the command reference, known limitations and benchmarks.
 

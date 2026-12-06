@@ -154,6 +154,10 @@ func TestNewProjectWorkflow(t *testing.T) {
 			t.Errorf("cluvarc %s = %d, want %d", strings.Join(tt.args, " "), code, tt.code)
 		}
 	}
+	// A command the tool does not know goes to the app, with its arguments.
+	if code, _, errOut := cluvarc(t, "nope", "now"); code != 2 || !strings.Contains(errOut, `unknown command "nope now"; run "app help"`) {
+		t.Errorf("cluvarc nope now = %d %q, want the app's usage error", code, errOut)
+	}
 
 	// A forwarded command stops when the tool alone is signaled, as a supervisor's SIGTERM does.
 	addr := freeAddr(t)
@@ -189,6 +193,15 @@ func TestNewProjectWorkflow(t *testing.T) {
 		t.Errorf("build did not copy public/: %v", err)
 	}
 	serveRelease(t, filepath.Join("release", "app"+exe(runtime.GOOS)))
+}
+
+func TestUnknownCommandWithoutAnApp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"nope"}, {"nope", "--app", "cmd/app"}, {"nope", "--app"}} {
+		if code, _, errOut := cluvarc(t, args...); code != 2 || !strings.HasPrefix(errOut, `cluvarc: unknown command "nope`) {
+			t.Errorf("cluvarc %q without an app = %d %q, want the tool's own usage error", args, code, errOut)
+		}
+	}
 }
 
 // freeAddr returns a loopback address with a port that was free a moment ago.

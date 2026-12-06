@@ -29,6 +29,7 @@ type jobRow struct {
 	Attempts      int    `db:"attempts"`
 	LastError     string `db:"last_error"`
 	ReservedUntil int64  `db:"reserved_until"`
+	AvailableAt   int64  `db:"available_at"`
 }
 
 var jobRows = database.MustTable[jobRow]("cluvarc_jobs")
@@ -638,6 +639,44 @@ func TestDrain(t *testing.T) {
 		}
 		if err := w.Drain(ctx, 3*time.Minute); err != nil || !slices.Equal(got[5:], []string{"greet abandoned", "follow abandoned"}) {
 			t.Fatalf("Drain(3m) = %v, handled %q; want the abandoned job taken back", err, got[5:])
+		}
+	})
+}
+
+func TestStats(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		if got, err := queue.Stats(ctx, db); err != nil || len(got) != 0 {
+			t.Fatalf("Stats of an empty queue = %v, %v", got, err)
+		}
+		b, a, c := queue.MustJob[int]("test.b"), queue.MustJob[int]("test.a"), queue.MustJob[int]("test.c")
+		for _, d := range []struct {
+			job   queue.Job[int]
+			delay time.Duration
+		}{{b, 0}, {b, 0}, {b, time.Hour}, {a, 0}, {c, time.Hour}} {
+			if err := d.job.Dispatch(ctx, db, 0, queue.Delay(d.delay)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waited := time.Now().Add(-2 * time.Hour).UnixMilli()
+		for id, set := range map[int64]map[string]any{1: {"status": "running"}, 2: {"available_at": waited}, 4: {"status": "failed"}} {
+			if _, err := jobRows.Query(db).Where("id", id).Update(ctx, set); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := queue.Stats(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The delayed jobs count as pending without being ready.
+		want := []queue.JobStats{{Job: "test.a", Failed: 1}, {Job: "test.b", Pending: 2, Running: 1, OldestReady: time.UnixMilli(waited)}, {Job: "test.c", Pending: 1}}
+		if len(got) != len(want) {
+			t.Fatalf("Stats = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if g := got[i]; g.Job != want[i].Job || g.Pending != want[i].Pending || g.Running != want[i].Running || g.Failed != want[i].Failed || !g.OldestReady.Equal(want[i].OldestReady) {
+				t.Errorf("Stats[%d] = %+v, want %+v", i, g, want[i])
+			}
 		}
 	})
 }

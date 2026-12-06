@@ -114,14 +114,15 @@ On SIGINT or SIGTERM, the worker takes no new jobs and cancels the context of th
 | Command | What it does |
 | --- | --- |
 | `queue list [n]` | The next pending and running jobs. |
+| `queue stats` | How many jobs of each name are pending, running and failed, and how long the oldest ready one has waited. |
 | `queue failed [n]` | The last failed jobs, with the first line of each error. |
 | `queue show <id>` | One job with its payload and full error. |
 | `queue retry <id>` | Runs a failed job again with fresh attempts. |
 | `queue forget <id>` | Deletes a failed job. |
 | `queue flush` | Deletes every failed job. |
 
-A job that stays pending long after it became available may have a name no worker handles, such as after a job was renamed.
-The same functions exist in Go: `queue.Queued`, `queue.Failed`, `queue.Get`, `queue.Retry`, `queue.Forget` and `queue.Flush`.
+A job that stays pending long after it became available may have a name no worker handles, such as after a job was renamed; `queue stats` shows it as a long wait.
+The same functions exist in Go: `queue.Queued`, `queue.Stats`, `queue.Failed`, `queue.Get`, `queue.Retry`, `queue.Forget` and `queue.Flush`.
 
 ## Scheduled tasks
 
@@ -132,7 +133,7 @@ tasks.Daily("auth.prune_sessions", "03:00", sessions.Prune)
 tasks.Every("cache.refresh", 5*time.Minute, cache.Refresh)
 ```
 
-Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone.
+Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone, and `cli.Schedule(tasks)` adds `schedule list`, which shows each task's next run in the scheduler's time zone.
 
 Every process that runs the scheduler runs every task. When several replicas run it, `scheduler.Shared` lets them share the tasks through the database, so each time runs in one of them:
 

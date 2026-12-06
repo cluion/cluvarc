@@ -215,6 +215,55 @@ func Queued(ctx context.Context, q database.Executor, limit int) ([]StoredJob, e
 		OrderBy("available_at", database.Asc).OrderBy("id", database.Asc).Limit(limit))
 }
 
+// JobStats counts the stored jobs of one name by status.
+type JobStats struct {
+	Job     string
+	Pending int64 // ready, or waiting for a delay or a retry
+	Running int64
+	Failed  int64
+	// OldestReady is when the pending job that has waited longest became ready, or zero if no pending job is ready.
+	// A time long past means no worker keeps up with the job, or none handles its name, such as after it was renamed.
+	OldestReady time.Time
+}
+
+// Stats counts the stored jobs by name and status, sorted by name.
+func Stats(ctx context.Context, q database.Executor) ([]JobStats, error) {
+	rows, err := q.QueryContext(ctx, `SELECT job, status, COUNT(*), MIN(CASE WHEN available_at <= `+q.Dialect().Placeholder(1)+` THEN available_at END)
+		FROM cluvarc_jobs GROUP BY job, status ORDER BY job`, time.Now().UnixMilli())
+	if err != nil {
+		return nil, fmt.Errorf("queue: stats: %w", err)
+	}
+	defer rows.Close()
+	var out []JobStats
+	for rows.Next() {
+		var job, status string
+		var n int64
+		var ready sql.NullInt64
+		if err := rows.Scan(&job, &status, &n, &ready); err != nil {
+			return nil, fmt.Errorf("queue: stats: %w", err)
+		}
+		if len(out) == 0 || out[len(out)-1].Job != job {
+			out = append(out, JobStats{Job: job})
+		}
+		s := &out[len(out)-1]
+		switch status {
+		case statusPending:
+			s.Pending = n
+			if ready.Valid {
+				s.OldestReady = time.UnixMilli(ready.Int64)
+			}
+		case statusRunning:
+			s.Running = n
+		case statusFailed:
+			s.Failed = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: stats: %w", err)
+	}
+	return out, nil
+}
+
 // Get returns one job, or an error matching sql.ErrNoRows.
 func Get(ctx context.Context, q database.Executor, id int64) (StoredJob, error) {
 	r, err := jobs.Find(ctx, q, id)

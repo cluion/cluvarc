@@ -17,6 +17,7 @@ import (
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/queue"
+	"go.cluion.com/cluvarc/scheduler"
 	"go.cluion.com/cluvarc/web"
 )
 
@@ -139,6 +140,27 @@ func Routes(r *web.Router) Command {
 	}
 }
 
+// Schedule is the "schedule list" command, which lists s's tasks with their next run in the scheduler's time zone.
+func Schedule(s *scheduler.Scheduler) Command {
+	return Command{
+		Name:  "schedule list",
+		Usage: []Usage{{Text: "list the scheduled tasks and when each runs next"}},
+		Run: func(_ context.Context, args []string, out io.Writer) error {
+			if len(args) > 0 {
+				return fmt.Errorf("%w: schedule list takes no arguments", ErrUsage)
+			}
+			now := time.Now()
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "TASK\tSCHEDULE\tNEXT RUN")
+			for _, t := range s.Tasks() {
+				next, _ := s.Next(t.Name, now)
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", t.Name, t.Schedule, next.Format(timeLayout))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
 // Queue is the "queue" command, which inspects jobs, runs failed ones again and deletes them.
 func Queue(db database.Executor) Command {
 	return Command{
@@ -146,6 +168,7 @@ func Queue(db database.Executor) Command {
 		Usage: []Usage{
 			{"failed [n]", "list the last n failed jobs, 20 by default"},
 			{"list [n]", "list the next n pending and running jobs, 20 by default"},
+			{"stats", "count jobs by name and status, with how long the oldest ready job has waited"},
 			{"show <id>", "show one job with its payload and full error"},
 			{"retry <id>", "run a failed job again with a fresh set of attempts"},
 			{"forget <id>", "delete a failed job"},
@@ -153,7 +176,7 @@ func Queue(db database.Executor) Command {
 		},
 		Run: func(ctx context.Context, args []string, out io.Writer) error {
 			if len(args) == 0 {
-				return fmt.Errorf("%w: queue needs a command: failed, list, show, retry, forget or flush", ErrUsage)
+				return fmt.Errorf("%w: queue needs a command: failed, list, stats, show, retry, forget or flush", ErrUsage)
 			}
 			sub, rest := args[0], args[1:]
 			switch sub {
@@ -194,6 +217,11 @@ func Queue(db database.Executor) Command {
 					fmt.Fprintf(out, "job %d deleted\n", id)
 				}
 				return nil
+			case "stats":
+				if len(rest) != 0 {
+					return fmt.Errorf("%w: queue stats takes no arguments", ErrUsage)
+				}
+				return stats(ctx, db, out)
 			case "flush":
 				if len(rest) != 0 {
 					return fmt.Errorf("%w: queue flush takes no arguments", ErrUsage)
@@ -264,6 +292,27 @@ func queued(ctx context.Context, db database.Executor, limit int, out io.Writer)
 	fmt.Fprintln(tw, "ID\tJOB\tSTATUS\tATTEMPTS\tAVAILABLE AT")
 	for _, j := range jobs {
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\n", j.ID, j.Job, j.Status, j.Attempts, j.AvailableAt.Local().Format(timeLayout))
+	}
+	return tw.Flush()
+}
+
+func stats(ctx context.Context, db database.Executor, out io.Writer) error {
+	list, err := queue.Stats(ctx, db)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(out, "no jobs")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "JOB\tPENDING\tRUNNING\tFAILED\tLONGEST WAIT")
+	for _, s := range list {
+		wait := "-"
+		if !s.OldestReady.IsZero() {
+			wait = time.Since(s.OldestReady).Round(time.Second).String()
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\n", s.Job, s.Pending, s.Running, s.Failed, wait)
 	}
 	return tw.Flush()
 }

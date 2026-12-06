@@ -1,6 +1,6 @@
 // Command cluvarc is the Cluvarc development tool.
 //
-// It creates projects and module files, checks module boundaries, rebuilds the app while you work, builds releases, and forwards migrate, route list, queue and schedule commands to the app's own binary, which offers them in production too.
+// It creates projects and module files, checks module boundaries, rebuilds the app while you work, builds releases, and forwards the app's commands, such as migrate and its own, to the app's binary, which offers them in production too.
 package main
 
 import (
@@ -57,12 +57,14 @@ func init() {
 		{"route list", "", "list the app's routes", forward("route list"), "app"},
 		{"queue work", "", "run queued jobs only, if the app offers it", forward("queue work"), "app"},
 		{"queue list", "[n]", "list pending and running jobs, if the app offers it", forward("queue list"), "app"},
+		{"queue stats", "", "count jobs by name and status, if the app offers it", forward("queue stats"), "app"},
 		{"queue failed", "[n]", "list failed jobs, if the app offers it", forward("queue failed"), "app"},
 		{"queue show", "<id>", "show a job with its payload and error, if the app offers it", forward("queue show"), "app"},
 		{"queue retry", "<id>", "run a failed job again, if the app offers it", forward("queue retry"), "app"},
 		{"queue forget", "<id>", "delete a failed job, if the app offers it", forward("queue forget"), "app"},
 		{"queue flush", "", "delete every failed job, if the app offers it", forward("queue flush"), "app"},
 		{"schedule run", "", "run scheduled tasks only, if the app offers it", forward("schedule run"), "app"},
+		{"schedule list", "", "list scheduled tasks and their next run, if the app offers it", forward("schedule list"), "app"},
 		{"version", "", "print the cluvarc version", runVersion, "help"},
 		{"help", "", "list the commands", runHelp, "help"},
 	}
@@ -82,8 +84,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if found == nil {
-		fmt.Fprintf(stderr, "cluvarc: unknown command %q; run \"cluvarc help\" for the list\n", strings.Join(args, " "))
-		return 2
+		// Other commands, such as the app's own, go to the app when there is one.
+		app, _, err := appFlag(args)
+		if err == nil {
+			_, err = os.Stat(app)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "cluvarc: unknown command %q; run \"cluvarc help\" for the list\n", strings.Join(args, " "))
+			return 2
+		}
+		found = &command{name: args[0], run: forward("")}
 	}
 	err := found.run(ctx, args[n:], stdout, stderr)
 	var exit exitError
@@ -115,7 +125,8 @@ func runHelp(_ context.Context, args []string, stdout, _ io.Writer) error {
 		fmt.Fprintf(tw, "  %s\t%s\n", strings.TrimSpace(c.name+" "+c.args), c.text)
 	}
 	tw.Flush()
-	fmt.Fprintln(stdout, "\nmigrate, route list, queue and schedule commands build and run the app (./cmd/app, or --app dir) with the same arguments.")
+	fmt.Fprintln(stdout, "\nThe app commands, and any other command, build and run the app (./cmd/app, or --app dir) with the same arguments.")
+	fmt.Fprintln(stdout, "The app's help lists its own: go run ./cmd/app help")
 	return nil
 }
 
