@@ -224,6 +224,8 @@ func TestQuery(t *testing.T) {
 			{q.OrderBy("score", database.Asc).Offset(3), []string{"d", "e"}},
 			{q.WhereIn("name", "a", "c", "z").OrderBy("name", database.Asc), []string{"a", "c"}},
 			{q.WhereIn("name"), nil},
+			{q.WhereIn("name", []string{"a", "c", "z"}).OrderBy("name", database.Asc), []string{"a", "c"}},
+			{q.WhereIn("name", []string(nil)), nil},
 			{q.WhereOp("name", database.Like, "b%"), []string{"b"}},
 			{q.WhereOp("score", database.Gt, 2).WhereOp("score", database.Le, 4).OrderBy("score", database.Asc), []string{"c", "d"}},
 		}

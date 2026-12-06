@@ -148,11 +148,11 @@ func TestRejectsUnsafePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"../secret.txt", "a/../../secret.txt", "/etc/passwd", "", ".", "a//b", ".env", "a/.git/config", `a\b`, "a\x00b", strings.Repeat("a", 256)} {
-		if err := disk.Put(ctx, p, strings.NewReader("x")); err == nil {
-			t.Errorf("Put(%q) should be refused", p)
+		if err := disk.Put(ctx, p, strings.NewReader("x")); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Put(%q) = %v, want fs.ErrInvalid", p, err)
 		}
-		if _, err := disk.Open(ctx, p); err == nil {
-			t.Errorf("Open(%q) should be refused", p)
+		if _, err := disk.Open(ctx, p); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Open(%q) = %v, want fs.ErrInvalid", p, err)
 		}
 	}
 	// Names the file system would refuse only at the final rename are refused before the body is read.
@@ -200,6 +200,26 @@ func TestCanceledContext(t *testing.T) {
 	cancel()
 	if err := disk.Put(ctx, "a.txt", strings.NewReader("x")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Put = %v, want context.Canceled", err)
+	}
+}
+
+// cancelReader cancels a context when read, as a client that goes away mid-upload.
+type cancelReader struct{ cancel context.CancelFunc }
+
+func (r cancelReader) Read([]byte) (int, error) {
+	r.cancel()
+	return 0, io.EOF
+}
+
+func TestPutStopsWhenCanceled(t *testing.T) {
+	disk, dir := newDisk(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	body := io.MultiReader(strings.NewReader("a"), cancelReader{cancel}, strings.NewReader("b"), strings.NewReader("c"))
+	if err := disk.Put(ctx, "a/b.txt", body); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Put = %v, want context.Canceled", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "a")); len(entries) != 0 {
+		t.Fatalf("a canceled Put left %d entries", len(entries))
 	}
 }
 

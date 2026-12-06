@@ -195,6 +195,7 @@ Let the database decide instead, in one of these ways:
   PostgreSQL writes the parameters as `$1`, `$2` and `$3`; `db.Dialect().Placeholder(n)` gives the one the database uses.
   For a change with no check, `eventRows.Query(db).Where("id", id).Update(ctx, map[string]any{"seats_sold": database.Add(qty)})` does the same without SQL.
 - On PostgreSQL and MySQL, read the row with `ForUpdate`, such as `eventRows.Query(db).Where("id", id).ForUpdate().First(ctx)`. Other transactions that read it the same way wait until yours ends.
+  Outside a transaction, the query returns an error, as the lock would end at once.
 - Pass `database.Isolation(sql.LevelSerializable)` and `MaxAttempts` to the outermost `Transaction`.
   Of the transactions that conflict, one commits and the others fail and run again: PostgreSQL fails them with a serialization error, and MySQL, whose serializable reads lock the rows they read, with a deadlock.
   A nested `Transaction` cannot change the level.

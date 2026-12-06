@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,6 +166,10 @@ func TestAddAndForUpdate(t *testing.T) {
 		v.Qty = 20
 		stored(t, db, v)
 
+		// Outside a transaction the lock would end at once.
+		if _, err := items.Query(db).Where("id", v.ID).ForUpdate().First(ctx); err == nil || !strings.Contains(err.Error(), "ForUpdate needs a transaction") {
+			t.Fatalf("ForUpdate outside a transaction = %v", err)
+		}
 		// The lock makes each transaction read the value the one before it wrote.
 		bump := func() error {
 			return db.Transaction(context.Background(), func(ctx context.Context) error {

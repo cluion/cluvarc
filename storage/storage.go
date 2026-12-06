@@ -49,6 +49,7 @@ type File interface {
 }
 
 // Local is a Disk in a local directory; os.Root keeps every operation inside it, even through symbolic links.
+// It refuses an invalid path with an error matching fs.ErrInvalid, so a handler can answer it with 400.
 type Local struct {
 	dir string
 }
@@ -77,14 +78,14 @@ func NewLocal(dir string) (*Local, error) {
 // Dot parts are refused so files such as .env cannot be written and Put's temporary files stay private.
 func checkPath(p string) error {
 	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, "\\\x00") {
-		return fmt.Errorf("storage: invalid path %q", p)
+		return fmt.Errorf("storage: invalid path %q: %w", p, fs.ErrInvalid)
 	}
 	for part := range strings.SplitSeq(p, "/") {
 		if strings.HasPrefix(part, ".") {
-			return fmt.Errorf("storage: invalid path %q: parts must not start with a dot", p)
+			return fmt.Errorf("storage: invalid path %q: parts must not start with a dot: %w", p, fs.ErrInvalid)
 		}
 		if len(part) > 255 {
-			return fmt.Errorf("storage: invalid path %q: parts must be at most 255 bytes", p)
+			return fmt.Errorf("storage: invalid path %q: parts must be at most 255 bytes: %w", p, fs.ErrInvalid)
 		}
 	}
 	return nil
@@ -106,6 +107,7 @@ func (l *Local) open(ctx context.Context, p string) (*os.Root, error) {
 }
 
 // Put writes r to p, creating parent directories; readers never see a partly written file.
+// Once ctx is done, it stops reading r and returns ctx's error.
 func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
 	root, err := l.open(ctx, p)
 	if err != nil {
@@ -121,7 +123,7 @@ func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("storage: put %s: %w", p, err)
 	}
-	_, err = io.Copy(f, r)
+	_, err = io.Copy(f, ctxReader{ctx, r})
 	if err == nil {
 		// Flush the data before the rename, so a crash cannot leave an empty file under the final name.
 		err = f.Sync()
@@ -138,6 +140,19 @@ func (l *Local) Put(ctx context.Context, p string, r io.Reader) error {
 		return fmt.Errorf("storage: put %s: %w", p, err)
 	}
 	return nil
+}
+
+// ctxReader fails its reads once ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Open opens the file at p for reading.

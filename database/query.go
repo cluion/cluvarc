@@ -100,7 +100,15 @@ func (q Query[T]) WhereOp(column string, op Op, value any) Query[T] {
 }
 
 // WhereIn adds the condition column IN (values); with no values it matches no rows.
+// A single slice, as in WhereIn("id", ids), stands for its elements.
 func (q Query[T]) WhereIn(column string, values ...any) Query[T] {
+	if len(values) == 1 && values[0] != nil && isList(values[0]) {
+		list := reflect.ValueOf(values[0])
+		values = make([]any, list.Len())
+		for i := range values {
+			values[i] = list.Index(i).Interface()
+		}
+	}
 	return q.add(condition{column: column, op: opIn, args: slices.Clone(values)})
 }
 
@@ -126,7 +134,8 @@ func (q Query[T]) OrderBy(column string, dir Direction) Query[T] {
 	return q
 }
 
-// ForUpdate locks the rows that All or First read until the transaction ends, so other transactions that lock or change them wait; use it inside a Transaction.
+// ForUpdate locks the rows that All or First read until the transaction ends, so other transactions that lock or change them wait.
+// Run on a *DB, All and First return an error when ctx carries no transaction of it, as the lock would end at once.
 // SQLite has no row locks and leaves it out; with _txlock=immediate, as the project template sets, a transaction holds the database's write lock from its start.
 func (q Query[T]) ForUpdate() Query[T] {
 	q.forUpdate = true
@@ -200,6 +209,9 @@ func (q Query[T]) All(ctx context.Context) ([]T, error) {
 	query, args, err := q.selectSQL()
 	if err != nil {
 		return nil, err
+	}
+	if db, ok := q.exec.(*DB); ok && q.forUpdate && db.tx(ctx) == nil {
+		return nil, q.table.errorf("ForUpdate needs a transaction; run the query inside db.Transaction")
 	}
 	rows, err := q.exec.QueryContext(ctx, query, args...)
 	if err != nil {
