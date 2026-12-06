@@ -15,8 +15,9 @@ import (
 
 // URL returns a DSN like dsn for an empty database that only t uses and that is dropped when t ends; it keeps dsn's parameters.
 // On PostgreSQL the database is a new schema in dsn's database, which the DSN selects with search_path.
-// On MySQL it is a new database on dsn's server, and on SQLite a new file in t's temporary directory.
-// dsn's user needs the right to create and drop schemas or databases.
+// On MySQL it is a new database on dsn's server, named after dsn's database with a random suffix, such as app_test_k3x9q2m7a1bz for app_test, or cluvarc_t_k3x9q2m7a1bz when dsn names none.
+// On SQLite it is a new file in t's temporary directory.
+// dsn's user needs the right to create and drop schemas, or databases with those names, such as GRANT ALL ON `app\_test\_%`.* on MySQL.
 // It connects with the driver that the test binary registered as pgx or postgres, or as mysql, such as through the app's own import.
 func URL(t testing.TB, d *database.Dialect, dsn string) string {
 	t.Helper()
@@ -30,7 +31,7 @@ func URL(t testing.TB, d *database.Dialect, dsn string) string {
 		if err != nil || u.Scheme != "postgres" && u.Scheme != "postgresql" {
 			t.Fatal("databasetest: a PostgreSQL DSN must be a postgres:// URL")
 		}
-		name := create(t, dsn, "SCHEMA", "pgx", "postgres")
+		name := create(t, dsn, "SCHEMA", "cluvarc_t", "pgx", "postgres")
 		q := u.Query()
 		q.Set("search_path", name)
 		u.RawQuery = q.Encode()
@@ -41,12 +42,18 @@ func URL(t testing.TB, d *database.Dialect, dsn string) string {
 		if i < 0 {
 			t.Fatal("databasetest: a MySQL DSN must have a slash before its database name, as in user:password@tcp(127.0.0.1:3306)/app_test")
 		}
-		params := ""
-		if j := strings.IndexByte(dsn[i:], '?'); j >= 0 {
-			params = dsn[i+j:]
+		base, params, ok := strings.Cut(dsn[i+1:], "?")
+		if ok {
+			params = "?" + params
+		}
+		if strings.ContainsFunc(base, notNameChar) {
+			t.Fatalf("databasetest: the MySQL DSN's database name %q may hold only letters, digits and underscores, since the test databases are named after it", base)
+		}
+		if base == "" {
+			base = "cluvarc_t"
 		}
 		// The server needs no database for the connection that creates one.
-		name := create(t, dsn[:i+1]+params, "DATABASE", "mysql")
+		name := create(t, dsn[:i+1]+params, "DATABASE", base, "mysql")
 		return dsn[:i+1] + name + params
 	case database.SQLite:
 		file := filepath.Join(t.TempDir(), "test.db")
@@ -62,8 +69,13 @@ func URL(t testing.TB, d *database.Dialect, dsn string) string {
 	return ""
 }
 
-// create makes a schema or database with a random name on dsn's server and drops it when t ends.
-func create(t testing.TB, dsn, kind string, drivers ...string) string {
+// notNameChar reports whether r cannot be in a database name that SQL takes without quotes.
+func notNameChar(r rune) bool {
+	return !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_')
+}
+
+// create makes a schema or database named prefix and a random suffix on dsn's server and drops it when t ends.
+func create(t testing.TB, dsn, kind, prefix string, drivers ...string) string {
 	t.Helper()
 	i := slices.IndexFunc(drivers, func(name string) bool { return slices.Contains(sql.Drivers(), name) })
 	if i < 0 {
@@ -73,7 +85,7 @@ func create(t testing.TB, dsn, kind string, drivers ...string) string {
 	if err != nil {
 		t.Fatalf("databasetest: open %s: %v", drivers[i], err)
 	}
-	name := "cluvarc_t_" + strings.ToLower(rand.Text()[:12])
+	name := prefix + "_" + strings.ToLower(rand.Text()[:12])
 	if _, err := admin.ExecContext(t.Context(), "CREATE "+kind+" "+name); err != nil {
 		admin.Close()
 		t.Fatalf("databasetest: create %s: %v", strings.ToLower(kind), err)
