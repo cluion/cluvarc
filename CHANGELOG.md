@@ -23,7 +23,7 @@ The first public preview.
 - Authentication: database sessions with flash messages and "remember me", API tokens, roles kept with each session and token, typed authorization policies, a redirect to the sign-in page that returns to the page afterwards, Argon2id password hashing and a per-account limit on sign-in attempts shared through the database.
 - `log/slog` loggers with request IDs, which handlers can read and a trusted proxy can supply, and redaction of sensitive fields.
 - App commands: `serve`, `migrate`, `route list`, and `queue` and `schedule` commands an app can add, such as `schedule list` with each task's next run.
-- The `cluvarc` tool: `new`, `make`, `dev`, `test`, `build`, `module list`, `check` and `graph` to enforce module boundaries, and the app's commands, its own included, forwarded to the app.
+- The `cluvarc` tool: `new`, `make`, whose controllers and middleware are methods of the module, `dev`, `test`, `build`, `module list`, `check` and `graph` to enforce module boundaries, and the app's commands, its own included, forwarded to the app.
 - Examples: an API with accounts, sessions, tokens, policies, events, a queue and a scheduler, and a modular app with module contracts.
 - Documentation: getting started, background work, the command reference, known limitations and benchmarks.
 

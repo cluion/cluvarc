@@ -6,8 +6,9 @@ import (
 	"go.cluion.com/cluvarc/web"
 )
 
-// {{.Name}}Middleware is middleware for the module's routes; add it with r.Use({{.Name}}Middleware).
-func {{.Name}}Middleware(next web.Handler) web.Handler {
+// {{.Name}}Middleware is middleware that can use the module's dependencies through m.
+// Add it with r.Use(m.{{.Name}}Middleware) in one of the module's routes methods, or in bootstrap/app.go to other routes.
+func (m *Module) {{.Name}}Middleware(next web.Handler) web.Handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		return next(w, r)
 	}

@@ -16,4 +16,5 @@ func New() *Module { return &Module{} }
 func (m *Module) ID() cluvarc.ModuleID { return "{{.Package}}" }
 
 // Routes registers the module's routes; bootstrap decides the prefix.
+// Routes that belong under another prefix, such as admin pages under /admin, go in a method of their own, such as AdminRoutes, that bootstrap mounts there.
 func (m *Module) Routes(r *web.Router) {}

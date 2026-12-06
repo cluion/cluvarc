@@ -6,7 +6,7 @@ import (
 	"go.cluion.com/cluvarc/web"
 )
 
-// {{.Lower}}Routes registers the {{.Kebab}} endpoints; call it from the module's Routes.
+// {{.Lower}}Routes registers the {{.Kebab}} endpoints; call it from one of the module's routes methods, such as Routes.
 func (m *Module) {{.Lower}}Routes(r *web.Router) {
 	web.Get(r, "/{{.Kebab}}", m.show{{.Name}})
 }

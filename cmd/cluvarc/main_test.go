@@ -118,17 +118,19 @@ func TestNewProjectWorkflow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	edit(t, "modules/billing/module.go", "func (m *Module) Routes(r *web.Router) {}", "func (m *Module) Routes(r *web.Router) { m.invoiceRoutes(r) }")
+	// The routes go under two prefixes, as getting-started shows, and the middleware reaches the module through m.
+	edit(t, "modules/billing/module.go", "func (m *Module) Routes(r *web.Router) {}",
+		"func (m *Module) Routes(r *web.Router) { r.Use(m.InvoiceMiddleware); m.invoiceRoutes(r) }\n\nfunc (m *Module) AdminRoutes(r *web.Router) { m.invoiceRoutes(r) }")
 	edit(t, "bootstrap/app.go", `"example.com/shop/modules/app"`, "\"example.com/shop/modules/app\"\n\t\"example.com/shop/modules/billing\"")
 	edit(t, "bootstrap/app.go", "home := app.New(db)", "home := app.New(db)\n\tbillingModule := billing.New()")
 	edit(t, "bootstrap/app.go", "migration.New(db, home.Migrations())", "migration.New(db, home.Migrations(), billingModule.Migrations())")
-	edit(t, "bootstrap/app.go", "home.Routes(router)", "home.Routes(router)\n\trouter.Group(\"/billing\", billingModule.Routes)")
+	edit(t, "bootstrap/app.go", "home.Routes(router)", "home.Routes(router)\n\trouter.Group(\"/billing\", billingModule.Routes)\n\trouter.Group(\"/admin\", func(r *web.Router) { r.Group(\"/billing\", billingModule.AdminRoutes) })")
 	edit(t, "bootstrap/app.go", "a.Register(db, home, server)", "a.Register(db, home, billingModule, server)")
 
 	if out := must(t, "migrate", "up"); !strings.Contains(out, "applied billing ") {
 		t.Errorf("migrate up after adding billing = %q", out)
 	}
-	if out := must(t, "route", "list"); !strings.Contains(out, "GET   /billing/invoice\n") {
+	if out := must(t, "route", "list"); !strings.Contains(out, "GET   /billing/invoice\n") || !strings.Contains(out, "GET   /admin/billing/invoice\n") {
 		t.Errorf("route list = %q", out)
 	}
 	if out := must(t, "module", "list"); out != "app\texample.com/shop/modules/app\nbilling\texample.com/shop/modules/billing\n" {

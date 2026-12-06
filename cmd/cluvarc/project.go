@@ -111,7 +111,9 @@ func runMake(_ context.Context, args []string, stdout, _ io.Writer) error {
 	case kind == "migration" && slices.Contains(files, "modules/"+pkg+"/migrations.go"):
 		fmt.Fprintf(stdout, "\nadd %sModule.Migrations() to migration.New in bootstrap/app.go\n", pkg)
 	case kind == "controller":
-		fmt.Fprintf(stdout, "\ncall the new routes function from the module's Routes\n")
+		fmt.Fprintf(stdout, "\ncall the new routes function from one of the module's routes methods, such as Routes\n")
+	case kind == "middleware":
+		fmt.Fprintf(stdout, "\nadd the new middleware with r.Use in one of the module's routes methods\n")
 	}
 	return nil
 }

@@ -92,6 +92,7 @@ cluvarc make model Invoice --module=billing
 2. Write the SQL in `modules/billing/migrations/<version>_create_invoices.up.sql` and `.down.sql`.
    The version is the UTC time the file was made; keep it. `migrate up` refuses an up file that still holds only the comment `make` wrote.
 3. Call the controller's routes from the module: `func (m *Module) Routes(r *web.Router) { m.invoiceRoutes(r) }`.
+   `make middleware` writes a method of the module, so it can use what the module holds, such as its database; add it in the same place with `r.Use(m.AuditMiddleware)`.
 4. Check it:
 
    ```sh
@@ -100,6 +101,25 @@ cluvarc make model Invoice --module=billing
    cluvarc module check
    cluvarc test --module billing
    ```
+
+A module whose routes belong under more than one prefix, such as a JSON API under `/api` and admin pages under `/admin`, gives each part a routes method of its own.
+Bootstrap mounts each in its group, so the group's middleware applies to it:
+
+```go
+// modules/billing/module.go
+func (m *Module) Routes(r *web.Router) { m.invoiceRoutes(r) }
+
+func (m *Module) AdminRoutes(r *web.Router) { m.adminInvoiceRoutes(r) }
+
+// bootstrap/app.go
+router.Group("/api", func(r *web.Router) {
+	r.Group("/billing", billingModule.Routes)
+})
+router.Group("/admin", func(r *web.Router) {
+	r.Use(auth.LoginRedirect("/login"), auth.RequireRole("admin"))
+	r.Group("/billing", billingModule.AdminRoutes)
+})
+```
 
 Modules may import each other only through a contract package, `modules/<name>/<name>contract`.
 Outside `modules/`, only `bootstrap` and `cmd` import module packages, contracts included. `cluvarc module check` reports anything else.

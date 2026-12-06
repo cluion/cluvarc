@@ -36,7 +36,7 @@ Creates files in the project in the current directory, which must hold `go.mod`.
 | `controller` | `modules/<module>/<name>_controller.go` | A routes function and one handler. |
 | `service` | `modules/<module>/<name>_service.go` | A struct holding the database. |
 | `model` | `modules/<module>/<name>.go` | A row struct and its table, named the model plus "s". |
-| `middleware` | `modules/<module>/<name>_middleware.go` | A middleware function. |
+| `middleware` | `modules/<module>/<name>_middleware.go` | A middleware method of the module, which can use the module's dependencies. |
 
 Names may use letters, digits, underscores and hyphens, starting with a letter: `Invoice`, `invoice_item` and `InvoiceItem` all work.
 A module may not be named after a Go keyword or `main`, `init`, `internal`, `vendor` or `testdata`.
