@@ -71,6 +71,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - `auth.Throttle` counts sign-in attempts per account, so anyone who knows an account's email can keep its owner out by guessing wrong until the window ends.
 - There is no long-lived "remember me" session; sessions do not record the IP address or user agent.
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
+- A flash is one message of at most 1024 bytes; to show a kind, such as an error or a notice, put it in the message.
 
 ## Command-line tool
 

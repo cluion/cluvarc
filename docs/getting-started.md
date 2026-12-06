@@ -236,7 +236,41 @@ router := web.NewRouter(log, web.RenderErrors(func(w http.ResponseWriter, r *htt
 }))
 ```
 
-The renderer may also redirect, such as a 401 to the login page.
+Pages that need a signed-in user use `auth.LoginRedirect` instead of `auth.Required`, so a signed-out browser goes to the sign-in page instead of getting 401:
+
+```go
+sessions := auth.NewSessions(db)
+router.Use(sessions.Middleware)
+router.Group("/notes", func(r *web.Router) {
+	r.Use(auth.LoginRedirect("/login"))
+	r.Get("", listNotes)
+	r.Post("", createNote)
+})
+router.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
+	// Check the credentials, then:
+	if err := sessions.Login(r.Context(), userID); err != nil {
+		return err
+	}
+	http.Redirect(w, r, auth.ReturnTo(r, "/notes"), http.StatusSeeOther)
+	return nil
+})
+```
+
+- `GET /notes?page=2` without a session redirects to `/login?next=%2Fnotes%3Fpage%3D2`. Leave out the sign-in form's `action`, so it posts to that same URL and `ReturnTo` finds the page to go back to.
+- `ReturnTo` takes only paths on this site, so a crafted sign-in link cannot send the user to another site afterwards.
+- Keep API routes behind `auth.Required`: a script's `fetch` follows a redirect and gets the sign-in page instead of a 401.
+
+A message for the page after a redirect, such as "Note saved.", is a flash message:
+
+```go
+if err := sessions.SetFlash(r.Context(), "Note saved."); err != nil {
+	return err
+}
+http.Redirect(w, r, "/notes", http.StatusSeeOther)
+```
+
+The next page reads it with `sessions.TakeFlash(r.Context())`, which removes it, and shows it in its template.
+It travels in a cookie for up to a minute, so both routes need `sessions.Middleware`; signed-out users get messages too.
 
 Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
 

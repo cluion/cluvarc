@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,12 @@ import (
 const (
 	DefaultIdleTimeout = 2 * time.Hour
 	DefaultLifetime    = 24 * time.Hour
+)
+
+// Flash limits: a message is at most maxFlash bytes, and its cookie lasts flashAge seconds, enough for a redirect but not for an unrelated later page.
+const (
+	maxFlash = 1024
+	flashAge = 60
 )
 
 // touchInterval limits how often a session's last activity is written; with an idle timeout under 10 minutes, a tenth of it is used.
@@ -37,6 +44,7 @@ type Sessions struct {
 	idle     time.Duration
 	lifetime time.Duration
 	cookie   string
+	flash    string
 	secure   bool
 }
 
@@ -49,12 +57,12 @@ func IdleTimeout(d time.Duration) SessionOption { return func(s *Sessions) { s.i
 // Lifetime ends a session this long after sign-in however active it is, DefaultLifetime by default.
 func Lifetime(d time.Duration) SessionOption { return func(s *Sessions) { s.lifetime = d } }
 
-// InsecureCookie lets the cookie travel over plain HTTP, for local development and tests only.
-// The cookie is then named "session" instead of "__Host-session", since that prefix requires Secure.
+// InsecureCookie lets the cookies travel over plain HTTP, for local development and tests only.
+// The cookies are then named "session" and "flash" instead of "__Host-session" and "__Host-flash", since that prefix requires Secure.
 // Without it, Chromium, Firefox and Go's cookiejar still send the cookie to http://localhost and http://127.0.0.1, but WebKit does not.
 // No client sends it over plain HTTP to any other host, such as a LAN address or a made-up host in a test.
 func InsecureCookie() SessionOption {
-	return func(s *Sessions) { s.secure, s.cookie = false, "session" }
+	return func(s *Sessions) { s.secure, s.cookie, s.flash = false, "session", "flash" }
 }
 
 // NewSessions creates the session manager; it panics on a nil database or a non-positive duration.
@@ -62,7 +70,7 @@ func NewSessions(db *database.DB, opts ...SessionOption) *Sessions {
 	if db == nil {
 		panic("auth: NewSessions requires a database")
 	}
-	s := &Sessions{db: db, idle: DefaultIdleTimeout, lifetime: DefaultLifetime, cookie: "__Host-session", secure: true}
+	s := &Sessions{db: db, idle: DefaultIdleTimeout, lifetime: DefaultLifetime, cookie: "__Host-session", flash: "__Host-flash", secure: true}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -72,12 +80,17 @@ func NewSessions(db *database.DB, opts ...SessionOption) *Sessions {
 	return s
 }
 
-// state is the request's session: the current row and the cookie change to send with the response.
+// state is the request's session: the current row and the cookie changes to send with the response.
 type state struct {
 	s       *Sessions
 	current string
 	set     string
 	clear   bool
+	// The flash message the request brought, whether it had a flash cookie and TakeFlash removed it, and the message to send.
+	flashIn  string
+	hasFlash bool
+	taken    bool
+	flashOut string
 }
 
 type stateKey struct{}
@@ -101,6 +114,11 @@ func (s *Sessions) Middleware(next web.Handler) web.Handler {
 			} else {
 				st.clear = true
 			}
+		}
+		if c, err := r.Cookie(s.flash); err == nil {
+			// A value that does not decode, which only the client could have written, reads as no message and is still removed by TakeFlash.
+			b, _ := base64.RawURLEncoding.DecodeString(c.Value)
+			st.flashIn, st.hasFlash = string(b), true
 		}
 		ctx = context.WithValue(ctx, stateKey{}, st)
 		cw := &cookieWriter{ResponseWriter: w, st: st}
@@ -181,6 +199,32 @@ func (s *Sessions) Logout(ctx context.Context) error {
 	return nil
 }
 
+// SetFlash keeps msg, such as "Note saved.", for the next page the browser loads, which reads it with TakeFlash; call it before redirecting.
+// The message travels in a cookie for up to a minute, sent with the response unless its status is 400 or higher; it is at most 1024 bytes.
+// Show it as text, as html/template does: a client can change its own cookies.
+func (s *Sessions) SetFlash(ctx context.Context, msg string) error {
+	st, err := s.state(ctx)
+	if err != nil {
+		return err
+	}
+	if msg == "" || len(msg) > maxFlash {
+		return fmt.Errorf("auth: SetFlash needs a message of 1 to %d bytes, got %d", maxFlash, len(msg))
+	}
+	st.flashOut = msg
+	return nil
+}
+
+// TakeFlash returns the message an earlier response set with SetFlash, or "", and removes it, so it shows once.
+func (s *Sessions) TakeFlash(ctx context.Context) (string, error) {
+	st, err := s.state(ctx)
+	if err != nil {
+		return "", err
+	}
+	msg := st.flashIn
+	st.flashIn, st.taken = "", st.hasFlash
+	return msg, nil
+}
+
 // Prune deletes expired sessions; schedule it, such as daily.
 func (s *Sessions) Prune(ctx context.Context) error {
 	now := time.Now().UnixMilli()
@@ -196,12 +240,12 @@ func (s *Sessions) Prune(ctx context.Context) error {
 func (s *Sessions) state(ctx context.Context) (*state, error) {
 	st, ok := ctx.Value(stateKey{}).(*state)
 	if !ok || st.s != s {
-		return nil, errors.New("auth: Login and Logout need a request that went through this Sessions' Middleware")
+		return nil, errors.New("auth: Login, Logout and flash messages need a request that went through this Sessions' Middleware")
 	}
 	return st, nil
 }
 
-// cookieWriter adds the session cookie change when the response starts.
+// cookieWriter adds the cookie changes when the response starts.
 type cookieWriter struct {
 	http.ResponseWriter
 	st      *state
@@ -213,19 +257,29 @@ func (w *cookieWriter) apply(status int) {
 		return
 	}
 	w.applied = true
-	s := w.st.s
-	c := &http.Cookie{Name: s.cookie, Path: "/", HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode}
+	st, ok := w.st, status < http.StatusBadRequest
+	var cookies []*http.Cookie
 	switch {
-	case w.st.set != "" && status < http.StatusBadRequest:
-		c.Value = w.st.set
-	case w.st.clear:
-		c.MaxAge = -1
-	default:
-		return
+	case st.set != "" && ok:
+		cookies = append(cookies, st.s.newCookie(st.s.cookie, st.set, 0))
+	case st.clear:
+		cookies = append(cookies, st.s.newCookie(st.s.cookie, "", -1))
 	}
-	w.Header().Add("Set-Cookie", c.String())
-	// A shared cache must not hand this cookie to someone else.
-	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case st.flashOut != "" && ok:
+		cookies = append(cookies, st.s.newCookie(st.s.flash, base64.RawURLEncoding.EncodeToString([]byte(st.flashOut)), flashAge))
+	case st.taken:
+		cookies = append(cookies, st.s.newCookie(st.s.flash, "", -1))
+	}
+	for _, c := range cookies {
+		w.Header().Add("Set-Cookie", c.String())
+		// A shared cache must not hand these cookies to someone else.
+		w.Header().Set("Cache-Control", "no-store")
+	}
+}
+
+func (s *Sessions) newCookie(name, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, MaxAge: maxAge, Path: "/", HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode}
 }
 
 func (w *cookieWriter) WriteHeader(code int) {

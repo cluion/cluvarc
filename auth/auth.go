@@ -1,6 +1,6 @@
 // Package auth identifies the user behind a request with sessions or API tokens, and authorizes actions with typed policies.
 //
-// Sessions and Tokens provide middleware that only identifies the user; Required and Authorize reject requests.
+// Sessions and Tokens provide middleware that only identifies the user; Required, LoginRedirect and Authorize reject requests.
 // A custom way to authenticate, such as OIDC, is middleware that calls WithUser.
 package auth
 
@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
@@ -68,6 +70,48 @@ func Required(next web.Handler) web.Handler {
 		}
 		return next(w, r)
 	}
+}
+
+// LoginRedirect is Required for pages: a request without an authenticated user is redirected with 303 to loginPath, a path on this site such as "/login".
+// For GET and HEAD the redirect adds the page as the next query parameter, so the sign-in handler can return there with ReturnTo; other methods, such as a form posted after the session ended, go to loginPath alone.
+// It panics if loginPath is not a path on this site.
+func LoginRedirect(loginPath string) web.Middleware {
+	if !localPath(loginPath) {
+		panic(fmt.Sprintf("auth: LoginRedirect needs a path on this site, such as /login, got %q", loginPath))
+	}
+	sep := "?"
+	if strings.Contains(loginPath, "?") {
+		sep = "&"
+	}
+	return func(next web.Handler) web.Handler {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			if _, ok := UserFrom(r.Context()); ok {
+				return next(w, r)
+			}
+			target := loginPath
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				target += sep + "next=" + url.QueryEscape(r.URL.RequestURI())
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
+			return nil
+		}
+	}
+}
+
+// ReturnTo returns the page that LoginRedirect sent the user from, which its next query parameter holds, or fallback when there is none or it is not a path on this site.
+// Redirect there after Login. A form without an action attribute posts to its page's URL, query included, so the sign-in form keeps the parameter.
+func ReturnTo(r *http.Request, fallback string) string {
+	if next := r.URL.Query().Get("next"); localPath(next) {
+		return next
+	}
+	return fallback
+}
+
+// localPath reports whether s is a path on this site, which a redirect cannot turn into another site.
+// Browsers read a backslash as a slash and drop tabs and newlines, so "/\evil.example" and "/\t/evil.example" would lead elsewhere.
+func localPath(s string) bool {
+	return strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") &&
+		!strings.ContainsFunc(s, func(c rune) bool { return c == '\\' || c < ' ' || c == 0x7f })
 }
 
 // errTokenNotAllowed rejects API tokens where SessionRequired asks for a session.
