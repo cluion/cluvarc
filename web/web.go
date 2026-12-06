@@ -26,6 +26,7 @@
 // # Errors
 //
 // A returned error becomes the response: validation.Errors gets 422 with the field errors, *Error its own status, detail and headers, an *http.MaxBytesError 413, and any other error 500 with no detail.
+// An error from reading the request body, returned as it is, gets 408 when the server's read deadline passed and 400 otherwise, such as when the client sent less than it announced.
 // By default errors are written as RFC 9457 application/problem+json; RenderErrors replaces that, such as with HTML error pages.
 package web
 

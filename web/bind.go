@@ -258,6 +258,8 @@ func parseForm(w http.ResponseWriter, r *http.Request, limit int64) error {
 	switch {
 	case errors.As(err, &tooLarge):
 		return &Error{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large", Err: err}
+	case errors.As(err, new(readError)):
+		return err
 	case err != nil:
 		return &Error{Status: http.StatusBadRequest, Detail: "request body is not a valid form", Err: err}
 	}
@@ -353,6 +355,8 @@ func bodyError(err error) error {
 	switch {
 	case errors.As(err, &tooLarge):
 		return &Error{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large", Err: err}
+	case errors.As(err, new(readError)):
+		return err
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		detail = "request body is empty or incomplete"
 	case errors.Is(err, jsontext.ErrDuplicateName) && errors.As(err, &syntactic):

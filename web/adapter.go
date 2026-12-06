@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime/debug"
 	"strings"
 
@@ -128,6 +129,12 @@ func classify(err error) (Problem, http.Header) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large"}, nil
+	}
+	if errors.As(err, new(readError)) {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return Problem{Status: http.StatusRequestTimeout, Detail: "the request body was not sent in time"}, nil
+		}
+		return Problem{Status: http.StatusBadRequest, Detail: "the request body could not be read"}, nil
 	}
 	// Only reading the request's form returns these, such as r.FormFile.
 	if errors.Is(err, http.ErrNotMultipart) {
@@ -254,6 +261,23 @@ func (w *responseWriter) FlushError() error {
 // Unwrap gives http.ResponseController access to the underlying writer.
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// readError is an error from reading the request body, such as a timeout or a client that sent less than it announced; the client caused it.
+type readError struct{ err error }
+
+func (e readError) Error() string { return e.err.Error() }
+func (e readError) Unwrap() error { return e.err }
+
+// markedBody marks the errors of reading the request body as readError, except its end and the body limit.
+type markedBody struct{ io.ReadCloser }
+
+func (b markedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !errors.As(err, new(*http.MaxBytesError)) {
+		err = readError{err}
+	}
+	return n, err
+}
+
 // endpoint adapts a route's handler chain to http.Handler and turns errors and panics into error responses.
 type endpoint struct {
 	h       Handler
@@ -292,7 +316,7 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rw.matched = true
 	// The body limit applies before the middleware, which may read the body too.
 	limited := *r
-	limited.Body = http.MaxBytesReader(w, r.Body, e.maxBody)
+	limited.Body = markedBody{http.MaxBytesReader(w, r.Body, e.maxBody)}
 	r = &limited
 	var rc *reached
 	if e.t.render != nil {

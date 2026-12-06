@@ -135,6 +135,7 @@ A handler returns an error, and the router writes the response:
 | `validation.Errors`, such as from an input's `Validate` method | 422 with the field errors |
 | `web.NewError(404, "invoice not found")`, or a `*web.Error` with an internal `Err` or a `Header`, such as `Retry-After` | Its status, detail and headers; `Err` is logged, never sent |
 | A request body over the limit | 413 |
+| A request body that stops short, such as when the client sends less than it announced | 400, or 408 when the server's read deadline passed |
 | Anything else | 500 with no detail; the error is logged |
 
 Responses are RFC 9457 `application/problem+json`.
@@ -245,7 +246,7 @@ router.Post("/notes", func(w http.ResponseWriter, r *http.Request) error {
   })
   ```
 
-  Reading the whole request may also take longer than the server's `ReadTimeout` of 30 seconds; the handler extends it with `http.NewResponseController(w).SetReadDeadline` before reading the body.
+  Reading the whole request may also take longer than the server's `ReadTimeout` of 30 seconds; the handler extends it with `http.NewResponseController(w).SetReadDeadline` before reading the body, or the request gets 408.
 - A template that fails halfway has already sent what it wrote. Render into a buffer first when that matters.
 
 `web.RenderErrors` renders every error response, so pages get an HTML error page while an API keeps problem+json.

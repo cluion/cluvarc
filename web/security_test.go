@@ -1,9 +1,11 @@
 package web_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -319,6 +321,72 @@ func TestRateLimitCountsClientsBehindTrustedProxy(t *testing.T) {
 		if rec.Code != tt.want {
 			t.Errorf("request %d from %s through the proxy = %d, want %d", i+1, tt.client, rec.Code, tt.want)
 		}
+	}
+}
+
+// TestBodyReadErrorsAreClientErrors sends bodies that stop short, by stalling until the read timeout or by closing the connection's sending side.
+func TestBodyReadErrorsAreClientErrors(t *testing.T) {
+	type form struct {
+		Name string `form:"name"`
+	}
+	type in struct {
+		Name string `json:"name"`
+	}
+	r, logs := newRouter()
+	r.Post("/native", func(_ http.ResponseWriter, r *http.Request) error {
+		_, err := io.ReadAll(r.Body)
+		return err
+	})
+	r.Post("/bind", func(_ http.ResponseWriter, r *http.Request) error {
+		_, err := web.Bind[form](r)
+		return err
+	})
+	web.Post(r, "/typed", func(_ context.Context, v in) (in, error) { return v, nil })
+	srv := web.NewServer("127.0.0.1:0", mustHandler(t, r), slog.New(slog.DiscardHandler), web.ReadTimeout(200*time.Millisecond))
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		srv.Stop(context.Background())
+	})
+
+	send := func(path, contentType, part string, stall bool) int {
+		conn, err := net.Dial("tcp", srv.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: 100\r\n\r\n%s", path, contentType, part)
+		if !stall {
+			conn.(*net.TCPConn).CloseWrite()
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, tt := range []struct{ path, contentType, part string }{
+		{"/native", "application/octet-stream", "abc"},
+		{"/bind", "application/x-www-form-urlencoded", "name=a"},
+		{"/typed", "application/json", `{"name":`},
+	} {
+		if got := send(tt.path, tt.contentType, tt.part, true); got != http.StatusRequestTimeout {
+			t.Errorf("POST %s that stalls = %d, want 408", tt.path, got)
+		}
+		if got := send(tt.path, tt.contentType, tt.part, false); got != http.StatusBadRequest {
+			t.Errorf("POST %s that ends early = %d, want 400", tt.path, got)
+		}
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("client errors were logged as errors:\n%s", logs)
 	}
 }
 
