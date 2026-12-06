@@ -62,11 +62,17 @@ func WriteProblem(w http.ResponseWriter, _ *http.Request, p Problem) error {
 	return err
 }
 
-// writeError writes p with the router's renderer, if any, or as a problem response.
-func (t *table) writeError(w http.ResponseWriter, r *http.Request, p Problem) {
+// writeError writes p, with the headers of the error it came from, using the router's renderer, if any, or as a problem response.
+func (t *table) writeError(w http.ResponseWriter, r *http.Request, p Problem, header http.Header) {
 	// Headers that describe the content the handler meant to send, or its caching, must not apply to the error.
 	for _, k := range [...]string{"Cache-Control", "ETag", "Last-Modified", "Content-Type", "Content-Length", "Content-Encoding", "Content-Disposition"} {
 		w.Header().Del(k)
+	}
+	for k, vs := range header {
+		w.Header().Del(k)
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
 	}
 	if t.render != nil {
 		sw := &startWatch{ResponseWriter: w}
@@ -107,21 +113,21 @@ func (w *startWatch) FlushError() error {
 // Unwrap gives http.ResponseController access to the underlying writer.
 func (w *startWatch) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// classify maps an error to a problem with a client-safe detail; unknown errors become 500 with no detail.
-func classify(err error) Problem {
+// classify maps an error to a problem with a client-safe detail, and the headers of an *Error; unknown errors become 500 with no detail.
+func classify(err error) (Problem, http.Header) {
 	var fields validation.Errors
 	if errors.As(err, &fields) {
-		return Problem{Status: http.StatusUnprocessableEntity, Errors: fields}
+		return Problem{Status: http.StatusUnprocessableEntity, Errors: fields}, nil
 	}
 	var he *Error
 	if errors.As(err, &he) && he.Status >= 400 && he.Status <= 599 {
-		return Problem{Status: he.Status, Detail: he.Detail}
+		return Problem{Status: he.Status, Detail: he.Detail}, he.Header
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large"}
+		return Problem{Status: http.StatusRequestEntityTooLarge, Detail: "request body is too large"}, nil
 	}
-	return Problem{Status: http.StatusInternalServerError}
+	return Problem{Status: http.StatusInternalServerError}, nil
 }
 
 // rootHandler wraps every response so routes and the mux's own 404 and 405 replies share the error format.
@@ -142,7 +148,7 @@ func (h rootHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.RemoteAddr = h.t.clientAddr(r) // r is WithContext's copy, so the server's request keeps the proxy's address
 	}
 	if err := h.t.csrf.Check(r); err != nil {
-		h.t.writeError(w, r, Problem{Status: http.StatusForbidden, Detail: "cross-origin request rejected"})
+		h.t.writeError(w, r, Problem{Status: http.StatusForbidden, Detail: "cross-origin request rejected"}, nil)
 		return
 	}
 	h.mux.ServeHTTP(&responseWriter{ResponseWriter: w, t: h.t, req: r}, r)
@@ -173,7 +179,7 @@ type responseWriter struct {
 func (w *responseWriter) WriteHeader(code int) {
 	if !w.started && !w.matched && (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) {
 		w.started, w.muted = true, true
-		w.t.writeError(w.ResponseWriter, w.req, Problem{Status: code})
+		w.t.writeError(w.ResponseWriter, w.req, Problem{Status: code}, nil)
 		return
 	}
 	// Informational 1xx headers, except 101, do not start the response.
@@ -260,7 +266,7 @@ func (e endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		e.t.log.ErrorContext(r.Context(), "web: handler panicked", "method", r.Method, "pattern", r.Pattern, "panic", p, "stack", string(debug.Stack()))
 		if !rw.started {
-			e.t.writeError(rw, rc.or(r), Problem{Status: http.StatusInternalServerError})
+			e.t.writeError(rw, rc.or(r), Problem{Status: http.StatusInternalServerError}, nil)
 		}
 	}()
 	if err := e.h(rw, r); err != nil {
@@ -280,11 +286,11 @@ func (e endpoint) fail(w *responseWriter, r *http.Request, err error) {
 		// The status, and maybe part of the body, are gone already; cutting the connection keeps a truncated response from looking complete.
 		panic(http.ErrAbortHandler)
 	}
-	p := classify(err)
+	p, header := classify(err)
 	if p.Status >= http.StatusInternalServerError {
 		log.ErrorContext(r.Context(), "web: request failed", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "error", err)
 	} else {
 		log.DebugContext(r.Context(), "web: request rejected", "method", r.Method, "pattern", r.Pattern, "path", r.URL.Path, "status", p.Status, "error", err)
 	}
-	e.t.writeError(w, r, p)
+	e.t.writeError(w, r, p, header)
 }

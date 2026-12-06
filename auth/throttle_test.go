@@ -3,6 +3,8 @@ package auth_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
 	"go.cluion.com/cluvarc/internal/dbtest"
+	"go.cluion.com/cluvarc/web"
 )
 
 func runThrottle(t *testing.T, fn func(t *testing.T, db *database.DB)) {
@@ -45,9 +48,21 @@ func TestThrottleLimitsAttemptsPerKey(t *testing.T) {
 				t.Fatalf("failure %d = %v, %v, check ran %v; want false, nil, ran", i+1, got, err, ran)
 			}
 		}
+		// The window started ten minutes ago, so it ends in fifty.
+		if _, err := db.ExecContext(t.Context(), "UPDATE cluvarc_auth_attempts SET window_start = window_start - 600000"); err != nil {
+			t.Fatal(err)
+		}
 		// Upper case is the same key, and the right password does not help once the attempts are used up.
-		if got, ran, err := attempt(t, th, "ALICE@example.com", true); got || !errors.Is(err, auth.ErrTooManyAttempts) || ran {
+		got, ran, err := attempt(t, th, "ALICE@example.com", true)
+		if got || !errors.Is(err, auth.ErrTooManyAttempts) || ran {
 			t.Fatalf("fourth attempt = %v, %v, check ran %v; want ErrTooManyAttempts without check", got, err, ran)
+		}
+		var we *web.Error
+		if !errors.As(err, &we) || we.Status != http.StatusTooManyRequests {
+			t.Fatalf("error = %#v, want a 429 *web.Error", err)
+		}
+		if s, err := strconv.Atoi(we.Header.Get("Retry-After")); err != nil || s < 2990 || s > 3000 {
+			t.Fatalf("Retry-After = %q, want about 3000", we.Header.Get("Retry-After"))
 		}
 		if got, _, err := attempt(t, th, "bob@example.com", true); !got || err != nil {
 			t.Fatalf("another key = %v, %v; want it unaffected", got, err)

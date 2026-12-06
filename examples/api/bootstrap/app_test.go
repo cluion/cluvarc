@@ -77,7 +77,9 @@ func TestAPI(t *testing.T) {
 	for range 5 {
 		anon.expect("POST", "/session", `{"email":"nobody@example.com","password":"ada-secret-1"}`, 401, `"detail":"invalid email or password"`)
 	}
-	anon.expect("POST", "/session", `{"email":"NOBODY@example.com","password":"ada-secret-1"}`, 429, `"detail":"too many sign-in attempts, try again later"`)
+	if r := anon.expect("POST", "/session", `{"email":"NOBODY@example.com","password":"ada-secret-1"}`, 429, `"detail":"too many sign-in attempts, try again later"`); r.header.Get("Retry-After") == "" {
+		t.Error("an account out of attempts got a 429 without Retry-After")
+	}
 	ada.login("ada@example.com", "ada-secret-1")
 	grace.login("grace@example.com", "grace-secret-1")
 	if c := ada.cookie; !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {

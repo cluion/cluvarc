@@ -111,7 +111,7 @@ A handler returns an error, and the router writes the response:
 | Error | Response |
 | --- | --- |
 | `validation.Errors`, such as from an input's `Validate` method | 422 with the field errors |
-| `web.NewError(404, "invoice not found")`, or a `*web.Error` with an internal `Err` | Its status and detail; `Err` is logged, never sent |
+| `web.NewError(404, "invoice not found")`, or a `*web.Error` with an internal `Err` or a `Header`, such as `Retry-After` | Its status, detail and headers; `Err` is logged, never sent |
 | A request body over the limit | 413 |
 | Anything else | 500 with no detail; the error is logged |
 

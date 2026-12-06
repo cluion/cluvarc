@@ -67,7 +67,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 ## Authentication
 
-- `auth.Throttle` counts sign-in attempts per account, so anyone who knows an account's email can keep its owner out by guessing wrong until the window ends. Its 429 response has no `Retry-After` header.
+- `auth.Throttle` counts sign-in attempts per account, so anyone who knows an account's email can keep its owner out by guessing wrong until the window ends.
 - There is no long-lived "remember me" session; sessions do not record the IP address or user agent.
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
 

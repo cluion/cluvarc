@@ -21,7 +21,7 @@
 //
 // # Errors
 //
-// A returned error becomes the response: validation.Errors gets 422 with the field errors, *Error its own status and detail, an *http.MaxBytesError 413, and any other error 500 with no detail.
+// A returned error becomes the response: validation.Errors gets 422 with the field errors, *Error its own status, detail and headers, an *http.MaxBytesError 413, and any other error 500 with no detail.
 // By default errors are written as RFC 9457 application/problem+json; RenderErrors replaces that, such as with HTML error pages.
 package web
 
@@ -40,10 +40,12 @@ type Middleware func(next Handler) Handler
 
 // Error is an HTTP error; Detail is shown to clients, while Err is the internal cause that is never sent.
 // The cause is logged at error level for a 5xx status and at debug level otherwise.
+// Header holds headers to send with the error, such as Retry-After on a 429 or WWW-Authenticate on a 401; each replaces a header of the same name that the handler set.
 type Error struct {
 	Status int
 	Detail string
 	Err    error
+	Header http.Header
 }
 
 // NewError returns an Error with the given status and a detail that is safe to show to clients.

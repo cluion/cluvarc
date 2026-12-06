@@ -3,8 +3,11 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +21,8 @@ const (
 	DefaultWindow      = 15 * time.Minute
 )
 
-// ErrTooManyAttempts rejects a sign-in whose key has used up its attempts; it becomes a 429 response.
-var ErrTooManyAttempts = web.NewError(http.StatusTooManyRequests, "too many sign-in attempts, try again later")
+// ErrTooManyAttempts is the cause of the error that Attempt returns for a key that has used up its attempts: a *web.Error with 429 and Retry-After, which errors.Is matches to it.
+var ErrTooManyAttempts = errors.New("auth: too many sign-in attempts")
 
 // Throttle limits sign-in attempts per account, however many addresses they come from; web.RateLimit with web.ClientIP limits each address.
 // The counts live in cluvarc_auth_attempts, which Migrations creates, so every process shares them and restarts keep them.
@@ -28,7 +31,7 @@ type Throttle struct {
 	max    int
 	window time.Duration
 	// SQL for the dialect, built once.
-	reserve, insert, reset, prune string
+	reserve, insert, reset, prune, start string
 }
 
 // ThrottleOption configures a Throttle.
@@ -64,23 +67,25 @@ func NewThrottle(db *database.DB, opts ...ThrottleOption) *Throttle {
 	}
 	t.reset = "DELETE FROM cluvarc_auth_attempts WHERE key_hash = " + p(1)
 	t.prune = "DELETE FROM cluvarc_auth_attempts WHERE window_start <= " + p(1)
+	t.start = "SELECT window_start FROM cluvarc_auth_attempts WHERE key_hash = " + p(1)
 	return t
 }
 
 // Attempt runs check, which verifies the credentials given for key, such as an email address, unless key has used up its attempts.
-// It returns check's result, or ErrTooManyAttempts without running check.
+// It returns check's result, or an error matching ErrTooManyAttempts, without running check, that tells the client when the key's window ends.
 // Each attempt counts before check runs, so parallel requests cannot go over the limit; one that succeeds clears the count.
 // Keys are compared in lower case and stored only as a hash. Attempts for unknown accounts count too, so the responses do not tell which accounts exist.
 // Anyone can use up an account's attempts by guessing wrong, which keeps its owner out until the window ends; keep the window short.
 // The counts are written outside the transaction in ctx, so a rollback does not undo them; call it outside a transaction, since with SQLite it may wait for the transaction's lock.
 func (t *Throttle) Attempt(ctx context.Context, key string, check func() (bool, error)) (bool, error) {
 	k := digest(strings.ToLower(key))
-	ok, err := t.take(ctx, k)
+	now := time.Now()
+	ok, err := t.take(ctx, k, now)
 	if err != nil {
 		return false, fmt.Errorf("auth: Throttle: count the attempt: %w", err)
 	}
 	if !ok {
-		return false, ErrTooManyAttempts
+		return false, t.tooMany(ctx, k, now)
 	}
 	if ok, err = check(); err != nil || !ok {
 		return false, err
@@ -91,9 +96,28 @@ func (t *Throttle) Attempt(ctx context.Context, key string, check func() (bool, 
 	return true, nil
 }
 
-// take counts an attempt for key k and reports whether it is within the limit; a window that has ended starts again.
-func (t *Throttle) take(ctx context.Context, k string) (bool, error) {
-	now := time.Now()
+// tooMany returns the 429 error for key k, with the seconds until its window ends.
+func (t *Throttle) tooMany(ctx context.Context, k string, now time.Time) error {
+	// Without a row, the window has just ended, so the client can try again at once.
+	var wait time.Duration
+	var start int64
+	err := t.db.QueryRowContext(ctx, t.start, k).Scan(&start)
+	switch {
+	case err == nil:
+		wait = time.UnixMilli(start).Add(t.window).Sub(now)
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("auth: Throttle: read the window: %w", err)
+	}
+	return &web.Error{
+		Status: http.StatusTooManyRequests,
+		Detail: "too many sign-in attempts, try again later",
+		Err:    ErrTooManyAttempts,
+		Header: http.Header{"Retry-After": {strconv.FormatFloat(max(1, math.Ceil(wait.Seconds())), 'f', 0, 64)}},
+	}
+}
+
+// take counts an attempt for key k at now and reports whether it is within the limit; a window that has ended starts again.
+func (t *Throttle) take(ctx context.Context, k string, now time.Time) (bool, error) {
 	edge := now.Add(-t.window).UnixMilli()
 	// Rows of ended windows count for nothing, so deleting them keeps keys that are tried once from piling up.
 	if _, err := t.db.ExecContext(ctx, t.prune, edge); err != nil {

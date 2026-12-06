@@ -345,6 +345,39 @@ func TestErrorResponseDropsContentHeaders(t *testing.T) {
 	}
 }
 
+func TestErrorHeaders(t *testing.T) {
+	html := web.RenderErrors(func(w http.ResponseWriter, _ *http.Request, p web.Problem) error {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(p.Status)
+		return nil
+	})
+	for name, opts := range map[string][]web.RouterOption{"problem": nil, "renderer": {html}} {
+		t.Run(name, func(t *testing.T) {
+			r := web.NewRouter(slog.New(slog.DiscardHandler), opts...)
+			r.Get("/", func(w http.ResponseWriter, _ *http.Request) error {
+				w.Header().Set("Retry-After", "5")
+				w.Header().Set("Cache-Control", "max-age=60")
+				err := &web.Error{Status: http.StatusServiceUnavailable, Detail: "down for maintenance", Header: http.Header{
+					"Retry-After":   {"120"},
+					"cache-control": {"no-store"},
+				}}
+				return fmt.Errorf("wrapped: %w", err)
+			})
+			rec := request(mustHandler(t, r), http.MethodGet, "/", "")
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+			// The error's headers replace the handler's, and apply after the router drops the handler's caching headers.
+			if got := rec.Header().Values("Retry-After"); !slices.Equal(got, []string{"120"}) {
+				t.Errorf("Retry-After = %q, want only 120", got)
+			}
+			if got := rec.Header().Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
+				t.Errorf("Cache-Control = %q, want only no-store", got)
+			}
+		})
+	}
+}
+
 func TestRendererThatFlushedGetsNoProblemAppended(t *testing.T) {
 	render := func(w http.ResponseWriter, _ *http.Request, p web.Problem) error {
 		w.Header().Set("Content-Type", "text/html")
