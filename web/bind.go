@@ -260,6 +260,14 @@ func parseForm(w http.ResponseWriter, r *http.Request, limit int64) error {
 	case err != nil:
 		return &Error{Status: http.StatusBadRequest, Detail: "request body is not a valid form", Err: err}
 	}
+	if r.MultipartForm != nil {
+		// Browsers send UTF-8; a file name that is not would fail JSON encoding and most databases later.
+		for _, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				fh.Filename = strings.ToValidUTF8(fh.Filename, "\uFFFD")
+			}
+		}
+	}
 	return nil
 }
 

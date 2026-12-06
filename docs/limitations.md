@@ -19,6 +19,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - Query, header and form parameters bind to single values only, not to slices or pointers. They take strings, bools, numbers, `time.Duration` and types with an `UnmarshalText` method; `time.Time` takes RFC 3339 only.
   A custom type with `UnmarshalText` covers other formats, such as a date without a time, or tells an absent parameter from a zero one.
 - A form's files stay in `r.MultipartForm` while the handler runs: up to 1 MiB of them in memory and the rest in temporary files, which the router deletes when the handler returns. To stream an upload instead, such as straight to storage, read `r.MultipartReader()` in a native handler.
+- `Bind` and typed handlers replace bytes that are not UTF-8 in the forms' file names with U+FFFD, since JSON and most databases take UTF-8 only. A handler that calls `r.FormFile` without binding a form gets the names as the client sent them.
 - JSON member names must match the field's name or `json` tag exactly, as in `encoding/json/v2`: `{"Name":"Ada"}` does not fill a field tagged `json:"name"`.
 - Middleware sees the error a handler returns, but not the status code the error becomes.
 - To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.

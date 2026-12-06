@@ -367,6 +367,28 @@ func TestBindInNativeHandler(t *testing.T) {
 	}
 }
 
+// A file name that is not UTF-8 would make the JSON response, and later ones that list the file, fail.
+func TestBindFixesFileNames(t *testing.T) {
+	r, _ := newRouter()
+	r.Post("/posts/{id}", func(w http.ResponseWriter, req *http.Request) error {
+		if _, err := web.Bind[postForm](req); err != nil {
+			return err
+		}
+		_, hdr, err := req.FormFile("file")
+		if err != nil {
+			return err
+		}
+		return web.JSON(w, http.StatusCreated, map[string]string{"name": hdr.Filename})
+	})
+	req := httptest.NewRequest(http.MethodPost, "/posts/3", strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bad\xff.txt\"\r\n\r\ndata\r\n--b--\r\n"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	rec := httptest.NewRecorder()
+	mustHandler(t, r).ServeHTTP(rec, req)
+	if rec.Code != 201 || rec.Body.String() != "{\"name\":\"bad\uFFFD.txt\"}" {
+		t.Errorf("upload = %d %s, want 201 with the name's invalid byte replaced", rec.Code, rec.Body)
+	}
+}
+
 type created struct {
 	ID int64 `json:"id"`
 }
