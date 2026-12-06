@@ -137,6 +137,22 @@ func (j Job[T]) Dispatch(ctx context.Context, q database.Executor, payload T, op
 	return nil
 }
 
+// Pending returns the payloads of this job's jobs that have not run yet or wait for a retry, in the order they were dispatched.
+// Tests use it to check what a request or handler dispatched; it reads every such job, so keep it to tests.
+func (j Job[T]) Pending(ctx context.Context, q database.Executor) ([]T, error) {
+	rows, err := jobs.Query(q).Where("job", j.name).Where("status", statusPending).OrderBy("id", database.Asc).All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("queue: pending %s: %w", j.name, err)
+	}
+	out := make([]T, len(rows))
+	for i, r := range rows {
+		if err := json.Unmarshal([]byte(r.Payload), &out[i]); err != nil {
+			return nil, fmt.Errorf("queue: pending %s: job %d: decode payload: %w", j.name, r.ID, err)
+		}
+	}
+	return out, nil
+}
+
 type permanentError struct{ err error }
 
 func (e permanentError) Error() string { return e.err.Error() }

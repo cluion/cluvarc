@@ -35,7 +35,7 @@ type Worker struct {
 	poll        time.Duration
 	handlers    map[string]handler
 	errs        []error
-	lastStale   int64 // when claim last looked for abandoned jobs, in Unix milliseconds; only Run's goroutine uses it
+	lastStale   int64 // when Run last looked for abandoned jobs, in Unix milliseconds; only Run's goroutine uses it
 }
 
 type handler struct {
@@ -114,10 +114,7 @@ func (w *Worker) Stop(context.Context) error { return nil }
 
 // Run claims and runs jobs until ctx is canceled, then cancels the running jobs and waits for them to return.
 func (w *Worker) Run(ctx context.Context) error {
-	names := make([]any, 0, len(w.handlers))
-	for _, name := range slices.Sorted(maps.Keys(w.handlers)) {
-		names = append(names, name)
-	}
+	names := w.jobNames()
 	slots := make(chan struct{}, w.concurrency)
 	var running sync.WaitGroup
 	var mu sync.Mutex
@@ -138,7 +135,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		}
-		r, ok, err := w.claim(ctx, names)
+		now := time.Now().UnixMilli()
+		stale := now-w.lastStale >= staleEvery.Milliseconds()
+		if stale {
+			w.lastStale = now
+		}
+		r, ok, err := w.claim(ctx, names, now, stale)
 		if !ok {
 			<-slots
 			if err != nil && ctx.Err() == nil {
@@ -164,6 +166,39 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+// Drain runs due jobs one at a time in the caller's goroutine until none is left, for tests; it returns the errors of the attempts that failed, joined.
+// A job is due when it is ready, or becomes ready within the given time through Delay or a retry's backoff.
+// So Drain(ctx, 0) runs what is ready, and Drain(ctx, time.Hour) also runs what the next hour would, retries included, without waiting.
+// Jobs that the handlers dispatch are due too; a handler that always dispatches a ready job keeps Drain running.
+// Drain a worker whose Run is not running, or Run may take the jobs instead.
+func (w *Worker) Drain(ctx context.Context, within time.Duration) error {
+	if within < 0 {
+		return fmt.Errorf("queue: Drain within %s: must not be negative", within)
+	}
+	if err := w.Start(ctx); err != nil {
+		return err
+	}
+	names := w.jobNames()
+	var errs []error
+	for {
+		r, ok, err := w.claim(ctx, names, time.Now().Add(within).UnixMilli(), true)
+		if err != nil || !ok {
+			return errors.Join(append(errs, err)...)
+		}
+		if err := w.process(ctx, r); err != nil {
+			errs = append(errs, fmt.Errorf("queue: job %s %d, attempt %d: %w", r.Job, r.ID, r.Attempts, err))
+		}
+	}
+}
+
+func (w *Worker) jobNames() []any {
+	names := make([]any, 0, len(w.handlers))
+	for _, name := range slices.Sorted(maps.Keys(w.handlers)) {
+		names = append(names, name)
+	}
+	return names
+}
+
 func sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -175,27 +210,25 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// claim reserves a running job whose reservation expired because its worker stopped, or else one ready job.
+// claim reserves a job that is ready by due, in Unix milliseconds; with stale, it first looks for a running job whose reservation expired by then because its worker stopped.
 // The conditional UPDATE only succeeds for one worker, so the same job is never claimed twice.
 // MySQL counts changed rows rather than matched rows; each conditional UPDATE here changes status or attempts, so the count stays correct.
-func (w *Worker) claim(ctx context.Context, names []any) (record, bool, error) {
-	now := time.Now().UnixMilli()
+func (w *Worker) claim(ctx context.Context, names []any, due int64, stale bool) (record, bool, error) {
 	q := jobs.Query(w.db).WhereIn("job", names...).OrderBy("id", database.Asc).Limit(claimBatch)
-	ready, err := q.Where("status", statusPending).WhereOp("available_at", database.Le, now).All(ctx)
+	ready, err := q.Where("status", statusPending).WhereOp("available_at", database.Le, due).All(ctx)
 	if err != nil {
 		return record{}, false, err
 	}
-	var stale []record
-	if now-w.lastStale >= staleEvery.Milliseconds() {
-		w.lastStale = now
-		if stale, err = q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, now).All(ctx); err != nil {
+	var abandoned []record
+	if stale {
+		if abandoned, err = q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, due).All(ctx); err != nil {
 			return record{}, false, err
 		}
 	}
 	// Abandoned jobs go first; otherwise a busy queue would keep them waiting forever.
-	for _, r := range append(stale, ready...) {
+	for _, r := range append(abandoned, ready...) {
 		h := w.handlers[r.Job]
-		until := now + (h.cfg.timeout + reservationGrace).Milliseconds()
+		until := time.Now().Add(h.cfg.timeout + reservationGrace).UnixMilli()
 		n, err := jobs.Query(w.db).Where("id", r.ID).Where("status", r.Status).Where("attempts", r.Attempts).
 			Update(ctx, map[string]any{"status": statusRunning, "attempts": r.Attempts + 1, "reserved_until": until})
 		if err != nil {
@@ -233,8 +266,8 @@ func WithJob(ctx context.Context, job RunningJob) context.Context {
 	return logging.With(ctx, slog.String("job", job.Name), slog.Int64("job_id", job.ID), slog.Int("attempt", job.Attempt))
 }
 
-// process runs one claimed job and records the outcome.
-func (w *Worker) process(ctx context.Context, r record) {
+// process runs one claimed job, records the outcome and returns the attempt's error.
+func (w *Worker) process(ctx context.Context, r record) error {
 	h := w.handlers[r.Job]
 	log := w.log.With("job", r.Job, "job_id", r.ID, "attempt", r.Attempts)
 	// The outcome must be recorded even while shutting down.
@@ -243,8 +276,8 @@ func (w *Worker) process(ctx context.Context, r record) {
 	if r.Attempts > h.cfg.maxAttempts {
 		log.ErrorContext(ctx, "queue: job abandoned by a stopped worker")
 		w.finish(bg, log, r, map[string]any{"status": statusFailed, "attempts": h.cfg.maxAttempts, "reserved_until": 0,
-			"last_error": "worker stopped before the job finished", "failed_at": time.Now().UnixMilli()})
-		return
+			"last_error": errAbandoned.Error(), "failed_at": time.Now().UnixMilli()})
+		return errAbandoned
 	}
 	runCtx, cancelRun := context.WithTimeout(ctx, h.cfg.timeout)
 	runCtx = WithJob(runCtx, RunningJob{ID: r.ID, Name: r.Job, Attempt: r.Attempts, MaxAttempts: h.cfg.maxAttempts})
@@ -272,7 +305,10 @@ func (w *Worker) process(ctx context.Context, r record) {
 		w.finish(bg, log, r, map[string]any{"status": statusPending, "available_at": now.Add(delay).UnixMilli(),
 			"reserved_until": 0, "last_error": err.Error()})
 	}
+	return err
 }
+
+var errAbandoned = errors.New("worker stopped before the job finished")
 
 // finish updates the job only if this worker still holds it.
 func (w *Worker) finish(ctx context.Context, log *slog.Logger, r record, set map[string]any) {

@@ -103,6 +103,17 @@ func (s *Scheduler) add(name string, sched schedule, err error, fn func(context.
 	s.tasks = append(s.tasks, &task{name: name, sched: sched, fn: fn})
 }
 
+// Next returns the first time after t at which the task named name runs, in the scheduler's time zone, or false if there is no such task.
+// Tests use it to check a schedule without waiting for it.
+func (s *Scheduler) Next(name string, t time.Time) (time.Time, bool) {
+	for _, tk := range s.tasks {
+		if tk.name == name {
+			return tk.sched.next(t.In(s.loc)), true
+		}
+	}
+	return time.Time{}, false
+}
+
 // ID returns "framework.scheduler", so an App can register only one Scheduler.
 func (s *Scheduler) ID() cluvarc.ModuleID { return moduleID }
 

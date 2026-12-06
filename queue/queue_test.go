@@ -561,3 +561,112 @@ func TestDispatchErrors(t *testing.T) {
 		t.Fatal("Permanent must wrap its error and keep nil as nil")
 	}
 }
+
+func TestDrain(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		greet := queue.MustJob[greeting]("test.greet")
+		follow := queue.MustJob[greeting]("test.follow")
+		flaky := queue.MustJob[greeting]("test.flaky", queue.Backoff(time.Minute))
+		doomed := queue.MustJob[greeting]("test.doomed", queue.MaxAttempts(2), queue.Backoff(time.Minute))
+		var got []string
+		w := newWorker(db)
+		queue.Handle(w, greet, func(ctx context.Context, g greeting) error {
+			got = append(got, "greet "+g.Name)
+			return follow.Dispatch(ctx, db, g)
+		})
+		queue.Handle(w, follow, func(_ context.Context, g greeting) error {
+			got = append(got, "follow "+g.Name)
+			return nil
+		})
+		failed := false
+		queue.Handle(w, flaky, func(context.Context, greeting) error {
+			if !failed {
+				failed = true
+				return errBoom
+			}
+			got = append(got, "flaky")
+			return nil
+		})
+		queue.Handle(w, doomed, func(context.Context, greeting) error { return errBoom })
+		pending := func(job queue.Job[greeting]) []greeting {
+			t.Helper()
+			list, err := job.Pending(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return list
+		}
+
+		greet.Dispatch(ctx, db, greeting{Name: "now"})
+		greet.Dispatch(ctx, db, greeting{Name: "later"}, queue.Delay(time.Hour))
+		flaky.Dispatch(ctx, db, greeting{Name: "f"})
+		// Ready jobs run, with the job a handler dispatched; the delayed job and the retry wait.
+		if err := w.Drain(ctx, 0); !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "test.flaky 3, attempt 1") {
+			t.Fatalf("Drain(0) = %v, want the flaky job's failure", err)
+		}
+		if !slices.Equal(got, []string{"greet now", "follow now"}) {
+			t.Fatalf("after Drain(0) handled %q", got)
+		}
+		if p := pending(greet); !slices.Equal(p, []greeting{{Name: "later"}}) || !slices.Equal(pending(flaky), []greeting{{Name: "f"}}) || len(pending(follow)) != 0 {
+			t.Fatalf("pending greet %v, flaky %v, follow %v; want the delayed greeting and the retry", p, pending(flaky), pending(follow))
+		}
+		// The retry's backoff ends within a minute; the delayed job's hour does not.
+		if err := w.Drain(ctx, time.Minute); err != nil || !slices.Equal(got, []string{"greet now", "follow now", "flaky"}) {
+			t.Fatalf("Drain(1m) = %v, handled %q; want the retry to succeed", err, got)
+		}
+		// A job whose retries all fall within the time uses up its attempts in one Drain.
+		doomed.Dispatch(ctx, db, greeting{Name: "d"})
+		err := w.Drain(ctx, 2*time.Hour)
+		if !errors.Is(err, errBoom) || strings.Count(err.Error(), "test.doomed") != 2 {
+			t.Fatalf("Drain(2h) = %v, want both attempts of the doomed job", err)
+		}
+		if !slices.Equal(got[3:], []string{"greet later", "follow later"}) {
+			t.Fatalf("Drain(2h) handled %q, want the delayed greeting and its follow-up", got[3:])
+		}
+		if left := rows(t, db); len(left) != 1 || left[0].Job != "test.doomed" || left[0].Status != "failed" || left[0].Attempts != 2 || len(pending(doomed)) != 0 {
+			t.Fatalf("rows left = %+v; want only the failed doomed job, which is not pending", left)
+		}
+
+		// A job a stopped worker left running is taken back once its reservation ends within the time.
+		greet.Dispatch(ctx, db, greeting{Name: "abandoned"})
+		if _, err := jobRows.Query(db).Where("status", "pending").Update(ctx, map[string]any{"status": "running", "attempts": 1, "reserved_until": time.Now().Add(2 * time.Minute).UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Drain(ctx, 0); err != nil || len(got) != 5 {
+			t.Fatalf("Drain(0) = %v, handled %q; want the reserved job left alone", err, got[5:])
+		}
+		if err := w.Drain(ctx, 3*time.Minute); err != nil || !slices.Equal(got[5:], []string{"greet abandoned", "follow abandoned"}) {
+			t.Fatalf("Drain(3m) = %v, handled %q; want the abandoned job taken back", err, got[5:])
+		}
+	})
+}
+
+func TestDrainAndPendingErrors(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		if err := newWorker(db).Drain(ctx, 0); err == nil || !strings.Contains(err.Error(), "no jobs") {
+			t.Fatalf("Drain without jobs = %v, want the setup error", err)
+		}
+		w := newWorker(db)
+		queue.Handle(w, queue.MustJob[int]("test.ok"), func(context.Context, int) error { return nil })
+		if err := w.Drain(ctx, -time.Second); err == nil {
+			t.Fatal("Drain with a negative time should fail")
+		}
+		ordered := queue.MustJob[int]("test.ordered")
+		for _, n := range []int{3, 1, 2} {
+			if err := ordered.Dispatch(ctx, db, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := ordered.Pending(ctx, db); err != nil || !slices.Equal(got, []int{3, 1, 2}) {
+			t.Fatalf("Pending = %v, %v; want the payloads in the order they were dispatched", got, err)
+		}
+		if err := queue.MustJob[greeting]("test.changed").Dispatch(ctx, db, greeting{Name: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.MustJob[int]("test.changed").Pending(ctx, db); err == nil || !strings.Contains(err.Error(), "decode payload") {
+			t.Fatalf("Pending of a payload that no longer decodes = %v, want a decode error", err)
+		}
+	})
+}

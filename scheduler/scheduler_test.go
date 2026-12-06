@@ -172,3 +172,24 @@ func TestStartReportsSetupErrors(t *testing.T) {
 		t.Fatal("a nil location should be reported")
 	}
 }
+
+func TestNext(t *testing.T) {
+	nop := func(context.Context) error { return nil }
+	s := scheduler.New(discard, scheduler.In(time.FixedZone("UTC+8", 8*60*60)))
+	s.Cron("five", "*/5 * * * *", nop)
+	s.Daily("morning", "09:00", nop)
+	s.Every("hourly", time.Hour, nop)
+	at := time.Date(2026, 12, 6, 1, 2, 0, 0, time.UTC) // 09:02 in UTC+8
+	for name, want := range map[string]time.Time{
+		"five":    time.Date(2026, 12, 6, 1, 5, 0, 0, time.UTC),
+		"morning": time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC),
+		"hourly":  time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC),
+	} {
+		if got, ok := s.Next(name, at); !ok || !got.Equal(want) || got.Location().String() != "UTC+8" {
+			t.Errorf("Next(%s) = %v, %t; want %v in UTC+8", name, got, ok, want)
+		}
+	}
+	if _, ok := s.Next("missing", at); ok {
+		t.Error("Next of a missing task should report false")
+	}
+}

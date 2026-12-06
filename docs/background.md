@@ -191,6 +191,28 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 })
 ```
 
+## Testing
+
+A worker's `Drain` runs its jobs in the test's goroutine until none is due, and returns the errors of the attempts that failed:
+
+```go
+if err := worker.Drain(ctx, 0); err != nil {
+	t.Fatal(err)
+}
+got, err := user.SendWelcome.Pending(ctx, db) // the []Welcome payloads still waiting
+```
+
+- `Drain(ctx, 0)` runs the jobs that are ready, and those their handlers dispatch. A job dispatched with `queue.Delay`, or one waiting for a retry, waits.
+- `Drain(ctx, d)` also runs the jobs that become ready within `d`, so `Drain(ctx, time.Hour)` runs an hour of delays and retries at once.
+- Drain a worker whose App is not running, or the running worker may take the jobs instead.
+- `Pending` returns the payloads of a job that have not run yet or wait for a retry, oldest first, to check what a request dispatched.
+
+A scheduler's `Next` tells when a task runs next, so a test checks a schedule without waiting for it:
+
+```go
+next, ok := tasks.Next("auth.prune_sessions", time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)) // 2026-12-07 03:00 UTC
+```
+
 ## SQLite
 
 Keep `_pragma=busy_timeout(5000)` in the DSN, as the project template does, so workers wait for the database lock instead of failing.
