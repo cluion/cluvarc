@@ -11,7 +11,7 @@ The first public preview.
 
 - Application lifecycle: modules start in registration order and stop in reverse, with a shutdown timeout and signal handling.
 - Typed configuration from environment variables and `.env`, with secret values that never print.
-- Web: a router with groups and middleware, native and typed handlers, RFC 9457 problem responses with headers an error sets, such as `Retry-After`, static files with a fallback page for apps that route on the client and a choice of `Cache-Control`, and an HTTP server with timeouts.
+- Web: a router with groups, whose prefix a module can read to build its own URLs, and middleware, native and typed handlers, RFC 9457 problem responses with headers an error sets, such as `Retry-After`, static files with a fallback page for apps that route on the client and a choice of `Cache-Control`, and an HTTP server with timeouts.
 - Typed handlers bind the path, query, headers, form fields and JSON body, validate the input and answer 400, 413, 415 or 422 before the handler runs; `web.Bind` gives native handlers the same binding, and an output can set response headers.
 - `web.RenderErrors` renders every error response, such as HTML error pages, including 404, 405 and rejected cross-origin requests, which pass the router's middleware first.
 - Security defaults: security headers, cross-origin request rejection for state-changing methods, CORS for listed origins, body limits for the router, a group or a typed route, and an in-process rate limiter; `TrustedProxies` gives handlers and the rate limiter the client's address behind a reverse proxy.

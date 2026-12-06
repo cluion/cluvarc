@@ -179,6 +179,18 @@ func TestRoutesListsFullPathsInOrder(t *testing.T) {
 	}
 }
 
+func TestPrefixJoinsGroups(t *testing.T) {
+	r, _ := newRouter()
+	got := []string{r.Prefix()}
+	r.Group("/api", func(r *web.Router) {
+		r.Group("/billing", func(r *web.Router) { got = append(got, r.Prefix()) })
+		r.Group("", func(r *web.Router) { got = append(got, r.Prefix()) })
+	})
+	if want := []string{"", "/api/billing", "/api"}; !slices.Equal(got, want) {
+		t.Fatalf("Prefix = %q, want %q", got, want)
+	}
+}
+
 func TestRouterIsFrozenAfterHandler(t *testing.T) {
 	r, _ := newRouter()
 	r.Get("/a", text(""))

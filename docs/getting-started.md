@@ -121,6 +121,8 @@ router.Group("/admin", func(r *web.Router) {
 })
 ```
 
+A module that builds URLs of its own, such as the `Location` of a created invoice, reads where it is mounted with `r.Prefix()` in its routes method: `/api/billing` in `Routes` above.
+
 Modules may import each other only through a contract package, `modules/<name>/<name>contract`.
 Outside `modules/`, only `bootstrap` and `cmd` import module packages, contracts included. `cluvarc module check` reports anything else.
 

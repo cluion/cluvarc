@@ -101,6 +101,10 @@ func (r *Router) Group(prefix string, fn func(r *Router)) {
 	fn(&Router{table: r.table, prefix: r.prefix + prefix, mws: slices.Clip(r.mws), maxBody: r.maxBody})
 }
 
+// Prefix returns the prefixes of the groups r is in, joined, such as "/api/billing"; it is "" outside any group.
+// A module reads it in its routes method to build URLs of its own, such as a Location header.
+func (r *Router) Prefix() string { return r.prefix }
+
 // BodyLimit sets the request body limit in bytes for the routes added here and in this router's groups, in place of the router-wide BodyLimit option.
 // It lets a group of upload routes take larger bodies while every other route keeps the default; a typed route's RouteBodyLimit still takes precedence.
 // Like Use, it must be called before any route or group is added here.
