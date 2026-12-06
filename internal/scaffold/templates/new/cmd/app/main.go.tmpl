@@ -35,8 +35,9 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	// Serving closes the pool when it stops; this covers the other commands and startup failures.
 	defer db.Close()
+	// After a route error, a still holds the commands; serve and route list report the error.
 	a, err := bootstrap.New(cfg, db, log)
-	if err != nil {
+	if a == nil {
 		return err
 	}
 	return cli.Run(ctx, args, os.Stdout, a.Commands...)

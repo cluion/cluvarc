@@ -2,9 +2,11 @@
 package bootstrap
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -91,6 +93,7 @@ type App struct {
 }
 
 // New wires the modules on db and mounts their routes; the returned App has not run yet.
+// A route error comes back with an App whose serve and route list report it, while the other commands still run.
 func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	disk, err := storage.NewLocal(cfg.StorageDir)
 	if err != nil {
@@ -125,25 +128,7 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 		return nil, err
 	}
 
-	router := web.NewRouter(log)
-	// Identify the caller by API token first, then by session cookie; routes decide whether a caller is required.
-	router.Use(tokens.Middleware, sessions.Middleware)
-	home.Routes(router)
-	accounts.Routes(router)
-	router.Group("/users", users.Routes)
-	router.Group("/orders", orders.Routes)
-	h, err := router.Handler()
-	if err != nil {
-		return nil, err
-	}
-	server := web.NewServer(cfg.HTTPAddr, h, log)
-
 	opts := []cluvarc.Option{cluvarc.ShutdownTimeout(cfg.ShutdownTimeout)}
-	a := cluvarc.New(opts...)
-	// The database starts first and stops last, after the server, the scheduler and the worker have returned.
-	if err := a.Register(db, home, users, accounts, orders, worker, tasks, server); err != nil {
-		return nil, err
-	}
 	// The worker and the scheduler can also run alone, each in a process of its own.
 	workerApp, scheduleApp := cluvarc.New(opts...), cluvarc.New(opts...)
 	if err := workerApp.Register(db, worker); err != nil {
@@ -152,8 +137,15 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	if err := scheduleApp.Register(db, tasks); err != nil {
 		return nil, err
 	}
+
+	router := web.NewRouter(log)
+	// Identify the caller by API token first, then by session cookie; routes decide whether a caller is required.
+	router.Use(tokens.Middleware, sessions.Middleware)
+	home.Routes(router)
+	accounts.Routes(router)
+	router.Group("/users", users.Routes)
+	router.Group("/orders", orders.Routes)
 	commands := []cli.Command{
-		cli.Serve(a),
 		cli.Migrate(migrator),
 		cli.Routes(router),
 		cli.App("queue work", "run queued jobs only", workerApp),
@@ -161,5 +153,17 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 		cli.App("schedule run", "run scheduled tasks only", scheduleApp),
 		cli.Schedule(tasks),
 	}
-	return &App{App: a, Server: server, Migrator: migrator, Commands: commands}, nil
+	h, err := router.Handler()
+	if err != nil {
+		serve := cli.Command{Name: "serve", Run: func(context.Context, []string, io.Writer) error { return err }}
+		return &App{Migrator: migrator, Commands: append([]cli.Command{serve}, commands...)}, err
+	}
+	server := web.NewServer(cfg.HTTPAddr, h, log)
+
+	a := cluvarc.New(opts...)
+	// The database starts first and stops last, after the server, the scheduler and the worker have returned.
+	if err := a.Register(db, home, users, accounts, orders, worker, tasks, server); err != nil {
+		return nil, err
+	}
+	return &App{App: a, Server: server, Migrator: migrator, Commands: append([]cli.Command{cli.Serve(a)}, commands...)}, nil
 }

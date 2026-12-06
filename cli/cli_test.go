@@ -280,6 +280,11 @@ func TestRoutes(t *testing.T) {
 	if want := "GET   /health\nPOST  /users\nGET   /users\n"; out.String() != want {
 		t.Errorf("route list =\n%s\nwant\n%s", out.String(), want)
 	}
+	bad := web.NewRouter(slog.New(slog.DiscardHandler))
+	bad.Get("/health", nil)
+	if err := cli.Run(t.Context(), []string{"route", "list"}, io.Discard, cli.Routes(bad)); err == nil || !strings.Contains(err.Error(), "GET /health: nil handler") {
+		t.Errorf("route list with a bad route = %v, want the route error", err)
+	}
 }
 
 func TestSchedule(t *testing.T) {

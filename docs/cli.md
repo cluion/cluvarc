@@ -97,7 +97,7 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `migrate up [module]` | Applies pending migrations, of every module or one. |
 | `migrate status` | Lists every migration and its state: `applied`, `pending`, `modified` (the up file changed after it was applied), `missing` (applied, but its file is gone) or `out-of-order` (pending, but older than an applied migration of its module). It exits with 0 whatever the states; `up` and `rollback` refuse to run, and exit with 1, while any is `modified`, `missing` or `out-of-order`. |
 | `migrate rollback <module> [n]` | Rolls back the module's last `n` migrations, 1 by default. Modules roll back in the reverse of the order given to `migration.New`, so every module after this one must have no applied migrations left, whether or not it depends on this one. |
-| `route list` | Lists the routes, sorted by path. A path that ends in `{$}` matches only itself, not the paths below it: `/{$}` is the home page alone. |
+| `route list` | Lists the routes, sorted by path, or fails with the route errors. A path that ends in `{$}` matches only itself, not the paths below it: `/{$}` is the home page alone. |
 | `queue work` | Runs only the queue worker. |
 | `queue list [n]` | Lists the next `n` pending and running jobs, 20 by default. |
 | `queue stats` | Counts the jobs of each name by status, with how long the oldest ready job has waited. A long wait means the workers fall behind, or none handles the name, such as after a job was renamed. |
@@ -110,6 +110,7 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `schedule list` | Lists the tasks with their schedules and next run, in the scheduler's time zone. |
 
 A new project offers `serve`, `migrate` and `route list`. The queue and schedule commands exist when the app adds them, as `examples/api` does; [Background work](background.md) shows how.
+A route error, such as a conflict between two modules, fails `serve` and `route list` only: `bootstrap.New` returns it with the App, so `migrate` and the other commands still run.
 
 The commands are values of the `cli` package, listed in `bootstrap/app.go`:
 

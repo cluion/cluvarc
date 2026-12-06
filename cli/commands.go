@@ -123,6 +123,7 @@ func report(out io.Writer, verb string, done []migration.Status, err error) erro
 }
 
 // Routes is the "route list" command, which lists r's routes sorted by path.
+// It fails with r's registration errors, as Handler does, instead of listing routes that cannot be served.
 func Routes(r *web.Router) Command {
 	return Command{
 		Name:  "route list",
@@ -130,6 +131,9 @@ func Routes(r *web.Router) Command {
 		Run: func(_ context.Context, args []string, out io.Writer) error {
 			if len(args) > 0 {
 				return fmt.Errorf("%w: route list takes no arguments", ErrUsage)
+			}
+			if _, err := r.Handler(); err != nil {
+				return err
 			}
 			routes := r.Routes()
 			slices.SortStableFunc(routes, func(a, b web.Route) int { return cmp.Compare(a.Path, b.Path) })

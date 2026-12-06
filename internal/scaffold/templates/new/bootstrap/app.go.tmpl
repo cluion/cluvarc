@@ -2,9 +2,11 @@
 package bootstrap
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -103,6 +105,7 @@ type App struct {
 }
 
 // New builds the modules on db and mounts their routes; the returned App has not run yet.
+// A route error comes back with an App whose serve and route list report it, while migrate still runs, so the database can be migrated before the route is fixed.
 func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	home := app.New(db)
 
@@ -113,9 +116,11 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 
 	router := web.NewRouter(log)
 	home.Routes(router)
+	commands := []cli.Command{cli.Migrate(migrator), cli.Routes(router)}
 	h, err := router.Handler()
 	if err != nil {
-		return nil, err
+		serve := cli.Command{Name: "serve", Run: func(context.Context, []string, io.Writer) error { return err }}
+		return &App{Migrator: migrator, Commands: append([]cli.Command{serve}, commands...)}, err
 	}
 	server := web.NewServer(cfg.HTTPAddr, h, log)
 
@@ -124,6 +129,5 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	if err := a.Register(db, home, server); err != nil {
 		return nil, err
 	}
-	commands := []cli.Command{cli.Serve(a), cli.Migrate(migrator), cli.Routes(router)}
-	return &App{App: a, Handler: h, Migrator: migrator, Commands: commands}, nil
+	return &App{App: a, Handler: h, Migrator: migrator, Commands: append([]cli.Command{cli.Serve(a)}, commands...)}, nil
 }
