@@ -14,6 +14,7 @@
 Commands that run another program, such as `cluvarc test` or `cluvarc migrate`, exit with that program's code.
 
 Flags may come before or after the other arguments, as `--flag value`, `--flag=value` or with a single dash.
+`--help` or `-h` after `new`, `make`, `dev` or `build` prints the command's usage and exits with 0.
 
 ## Project commands
 
@@ -94,7 +95,7 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | --- | --- |
 | `serve` | Runs the app until SIGINT or SIGTERM; the default when no command is given. |
 | `migrate up [module]` | Applies pending migrations, of every module or one. |
-| `migrate status` | Lists every migration and its state: `applied`, `pending`, `modified` (the up file changed after it was applied), `missing` (applied, but its file is gone) or `out-of-order` (pending, but older than an applied migration of its module). |
+| `migrate status` | Lists every migration and its state: `applied`, `pending`, `modified` (the up file changed after it was applied), `missing` (applied, but its file is gone) or `out-of-order` (pending, but older than an applied migration of its module). It exits with 0 whatever the states; `up` and `rollback` refuse to run, and exit with 1, while any is `modified`, `missing` or `out-of-order`. |
 | `migrate rollback <module> [n]` | Rolls back the module's last `n` migrations, 1 by default. Modules roll back in the reverse of the order given to `migration.New`, so every module after this one must have no applied migrations left, whether or not it depends on this one. |
 | `route list` | Lists the routes, sorted by path. |
 | `queue work` | Runs only the queue worker. |
@@ -146,7 +147,7 @@ A command of your own is a `cli.Command` with a name, its usage and a `Run` func
 | `<file> already exists` | `make` never overwrites files; pick another name or remove the file. |
 | `invalid module name ...` | Module names become package names, and Go keywords and names the go command treats specially are refused; choose another. |
 | `make model ... would write ..., which go build ignores` | The file name would end in `_test` or a platform such as `_linux`; choose another name. |
-| `--out ... would put the copy of public/ inside public/` | Pick an output directory outside the project root's `public/`, such as the default `release`. |
+| `--out ... would put the copy of public/ ...` | Pick an output directory other than the project root and outside its `public/`, such as the default `release`. |
 | `cluvarc dev: build failed; the running app was not changed` | Fix the compile error that follows; the app restarts after the next successful build. |
 | `cluvarc dev: app exited (...); waiting for changes` | The app stopped by itself, often on a configuration error in its log. The next change starts it again. |
 | `DATABASE_URL is required; see .env.example` | Set `DATABASE_URL` in the environment or in `.env`. |

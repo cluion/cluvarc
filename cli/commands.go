@@ -87,6 +87,8 @@ func Migrate(m *migration.Migrator) Command {
 				}
 				done, err := m.Rollback(ctx, cluvarc.ModuleID(args[1]), steps)
 				return report(out, "rolled back", done, err)
+			case args[0] == "rollback" && len(args) == 1:
+				return fmt.Errorf("%w: rollback needs a module", ErrUsage)
 			}
 			return fmt.Errorf("%w: unknown migrate arguments %q", ErrUsage, args)
 		},
@@ -100,11 +102,11 @@ func status(ctx context.Context, m *migration.Migrator, out io.Writer) error {
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, s := range list {
-		if s.AppliedAt.IsZero() {
-			fmt.Fprintf(tw, "%s\t%s\n", s.State, s)
-		} else {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", s.State, s, s.AppliedAt.Local().Format(timeLayout))
+		applied := "-"
+		if !s.AppliedAt.IsZero() {
+			applied = s.AppliedAt.Local().Format(timeLayout)
 		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.State, s, applied)
 	}
 	return tw.Flush()
 }

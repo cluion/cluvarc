@@ -127,7 +127,7 @@ func TestMigrate(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"status"}, "pending  app 20261205100000_create_notes\n"},
+		{[]string{"status"}, "pending  app 20261205100000_create_notes  -\n"},
 		{[]string{"up"}, "applied app 20261205100000_create_notes\n"},
 		{[]string{"up", "app"}, "nothing applied\n"},
 		{[]string{"status"}, "applied  app 20261205100000_create_notes  "},
@@ -145,6 +145,28 @@ func TestMigrate(t *testing.T) {
 		if _, err := run(args...); !errors.Is(err, cli.ErrUsage) {
 			t.Errorf("migrate %q = %v, want a usage error", args, err)
 		}
+	}
+	if _, err := run("rollback"); err == nil || !strings.Contains(err.Error(), "rollback needs a module") {
+		t.Errorf("migrate rollback = %v, want it to ask for a module", err)
+	}
+
+	// A migration older than an applied one has no time, and the columns stay aligned.
+	if _, err := run("up"); err != nil {
+		t.Fatal(err)
+	}
+	files["m/20261205090000_create_tags.up.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE tags (id INTEGER PRIMARY KEY)")}
+	files["m/20261205090000_create_tags.down.sql"] = &fstest.MapFile{Data: []byte("DROP TABLE tags")}
+	late, err := migration.New(db, migration.Source{Module: "app", FS: files, Dir: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err = cli.Run(t.Context(), []string{"migrate", "status"}, &out, cli.Migrate(late))
+	lines := strings.Split(out.String(), "\n")
+	if err != nil || len(lines) != 3 ||
+		lines[0] != "out-of-order  app 20261205090000_create_tags   -" ||
+		!strings.HasPrefix(lines[1], "applied       app 20261205100000_create_notes  2") {
+		t.Errorf("migrate status with an out-of-order migration = %v\n%s", err, out.String())
 	}
 }
 

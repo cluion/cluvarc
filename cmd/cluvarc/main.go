@@ -102,6 +102,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	case errors.As(err, &exit):
 		return exit.code
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprintf(stdout, "usage: cluvarc %s %s\n", found.name, found.args)
+		return 0
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(stderr, "cluvarc %s: %v\nusage: cluvarc %s %s\n", found.name, err, found.name, found.args)
 		return 2
@@ -152,7 +155,7 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	var rest []string
 	for {
 		if err := fs.Parse(args); err != nil {
-			return nil, fmt.Errorf("%w: %v", errUsage, err)
+			return nil, fmt.Errorf("%w: %w", errUsage, err)
 		}
 		args = fs.Args()
 		if len(args) == 0 {

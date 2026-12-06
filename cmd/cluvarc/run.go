@@ -151,7 +151,11 @@ func checkOut(out string) error {
 		return err
 	}
 	if rel, err := filepath.Rel(public, dst); err == nil && filepath.IsLocal(rel) {
-		return fmt.Errorf("%w: --out %q would put the copy of public/ inside public/; use a directory outside it", errUsage, out)
+		where := "inside public/"
+		if rel == "." {
+			where = "in place of public/"
+		}
+		return fmt.Errorf("%w: --out %q would put the copy of public/ %s; use a directory outside public/ other than the project root", errUsage, out, where)
 	}
 	return nil
 }

@@ -184,8 +184,8 @@ func TestNewProjectWorkflow(t *testing.T) {
 	if err := os.WriteFile("public/index.html", []byte("<h1>shop</h1>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, _ := cluvarc(t, "build", "--out", "."); code != 2 {
-		t.Errorf("build --out . = %d, want 2", code)
+	if code, _, errOut := cluvarc(t, "build", "--out", "."); code != 2 || !strings.Contains(errOut, "in place of public/") {
+		t.Errorf("build --out . = %d %q, want 2 and the reason", code, errOut)
 	}
 	if _, err := os.Stat("public/index.html"); err != nil {
 		t.Fatalf("build --out . damaged public/: %v", err)
@@ -195,6 +195,15 @@ func TestNewProjectWorkflow(t *testing.T) {
 		t.Errorf("build did not copy public/: %v", err)
 	}
 	serveRelease(t, filepath.Join("release", "app"+exe(runtime.GOOS)))
+}
+
+func TestFlagHelp(t *testing.T) {
+	for _, args := range [][]string{{"new", "--help"}, {"build", "-h"}} {
+		code, out, errOut := cluvarc(t, args...)
+		if code != 0 || !strings.HasPrefix(out, "usage: cluvarc "+args[0]+" ") || errOut != "" {
+			t.Errorf("cluvarc %s = %d %q %q, want the usage on stdout and 0", strings.Join(args, " "), code, out, errOut)
+		}
+	}
 }
 
 func TestUnknownCommandWithoutAnApp(t *testing.T) {
