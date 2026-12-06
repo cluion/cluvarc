@@ -141,7 +141,10 @@ func (w *Worker) Run(ctx context.Context) error {
 		if stale {
 			w.lastStale = now
 		}
-		r, ok, err := w.claim(ctx, names, now, stale)
+		mu.Lock()
+		held := slices.Collect(maps.Keys(busy))
+		mu.Unlock()
+		r, ok, err := w.claim(ctx, names, now, stale, held)
 		if !ok {
 			<-slots
 			if err != nil && ctx.Err() == nil {
@@ -182,7 +185,7 @@ func (w *Worker) Drain(ctx context.Context, within time.Duration) error {
 	names := w.jobNames()
 	var errs []error
 	for {
-		r, ok, err := w.claim(ctx, names, time.Now().Add(within).UnixMilli(), true)
+		r, ok, err := w.claim(ctx, names, time.Now().Add(within).UnixMilli(), true, nil)
 		if err != nil || !ok {
 			return errors.Join(append(errs, err)...)
 		}
@@ -212,9 +215,10 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // claim reserves a job that is ready by due, in Unix milliseconds; with stale, it first looks for a running job whose reservation expired by then because its worker stopped.
+// held are the jobs this worker still runs: their handlers outran the reservation, and taking them again would run them twice at once.
 // The conditional UPDATE only succeeds for one worker, so the same job is never claimed twice.
 // MySQL counts changed rows rather than matched rows; each conditional UPDATE here changes status or attempts, so the count stays correct.
-func (w *Worker) claim(ctx context.Context, names []any, due int64, stale bool) (record, bool, error) {
+func (w *Worker) claim(ctx context.Context, names []any, due int64, stale bool, held []int64) (record, bool, error) {
 	q := jobs.Query(w.db).WhereIn("job", names...).OrderBy("id", database.Asc).Limit(claimBatch)
 	ready, err := q.Where("status", statusPending).WhereOp("available_at", database.Le, due).All(ctx)
 	if err != nil {
@@ -222,7 +226,11 @@ func (w *Worker) claim(ctx context.Context, names []any, due int64, stale bool) 
 	}
 	var abandoned []record
 	if stale {
-		if abandoned, err = q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, due).All(ctx); err != nil {
+		sq := q.Where("status", statusRunning).WhereOp("reserved_until", database.Le, due)
+		for _, id := range held {
+			sq = sq.WhereOp("id", database.Ne, id)
+		}
+		if abandoned, err = sq.All(ctx); err != nil {
 			return record{}, false, err
 		}
 	}
@@ -283,6 +291,9 @@ func (w *Worker) process(ctx context.Context, r record) error {
 	runCtx = WithJob(runCtx, RunningJob{ID: r.ID, Name: r.Job, Attempt: r.Attempts, MaxAttempts: h.cfg.maxAttempts})
 	err := runHandler(runCtx, h, r.Payload)
 	cancelRun()
+	if time.Now().UnixMilli() > r.ReservedUntil {
+		log.WarnContext(ctx, "queue: job handler returned after its reservation expired, so another worker may have run the job too; handlers must return when ctx is done", "timeout", h.cfg.timeout)
+	}
 	// The time to record the outcome starts only now, however long the handler ran.
 	bg, cancel := recording(ctx)
 	defer cancel()
@@ -291,7 +302,7 @@ func (w *Worker) process(ctx context.Context, r record) error {
 	isPermanent := errors.As(err, &permanent)
 	switch {
 	case err == nil:
-		n, err := jobs.Query(w.db).Where("id", r.ID).Where("attempts", r.Attempts).Delete(bg)
+		n, err := jobs.Query(w.db).Where("id", r.ID).Where("status", statusRunning).Where("attempts", r.Attempts).Delete(bg)
 		if err != nil || n == 0 {
 			log.ErrorContext(ctx, "queue: remove finished job", "error", err, "removed", n)
 		}

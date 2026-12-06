@@ -405,6 +405,76 @@ func TestRecordsTheOutcomeOfLongJobs(t *testing.T) {
 	})
 }
 
+// A handler that ignores its canceled ctx runs past its reservation, which ends 1 minute after its timeout.
+// Its own worker must not run the job again meanwhile, and once another worker has taken the job over, the first one's late result is not recorded.
+func TestHandlersThatOutrunTheirReservation(t *testing.T) {
+	migrated := func(t *testing.T) *database.DB {
+		db := dbtest.Open(t, database.SQLite)
+		m, err := migration.New(db, queue.Migrations(db.Dialect()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Up(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	slow := func(context.Context, string) error {
+		time.Sleep(75 * time.Second)
+		return nil
+	}
+	t.Run("same worker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			db := migrated(t)
+			job := queue.MustJob[string]("test.slow", queue.Timeout(5*time.Second))
+			var logs lockedBuffer
+			w := queue.NewWorker(db, logging.New(&logs), queue.Concurrency(2), queue.PollInterval(time.Second))
+			var runs recorder[string]
+			queue.Handle(w, job, func(ctx context.Context, p string) error {
+				runs.add(p)
+				return slow(ctx, p)
+			})
+			if err := job.Dispatch(t.Context(), db, "same"); err != nil {
+				t.Fatal(err)
+			}
+			stop := start(t, w)
+			time.Sleep(5 * time.Minute)
+			stop()
+			if got := runs.list(); !slices.Equal(got, []string{"same"}) {
+				t.Errorf("runs = %q, want the job run once", got)
+			}
+			if got := rows(t, db); len(got) != 0 {
+				t.Errorf("rows = %+v, want the finished job deleted", got)
+			}
+			if !strings.Contains(logs.String(), "returned after its reservation expired") {
+				t.Errorf("log =\n%s\nwant a warning about the late handler", logs.String())
+			}
+		})
+	})
+	t.Run("another worker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			db := migrated(t)
+			job := queue.MustJob[string]("test.slow", queue.Timeout(5*time.Second), queue.MaxAttempts(1))
+			first, second := newWorker(db, queue.PollInterval(time.Second)), newWorker(db, queue.PollInterval(time.Second))
+			queue.Handle(first, job, slow)
+			queue.Handle(second, job, slow)
+			if err := job.Dispatch(t.Context(), db, "another"); err != nil {
+				t.Fatal(err)
+			}
+			stopFirst := start(t, first)
+			time.Sleep(time.Second)
+			stopSecond := start(t, second)
+			time.Sleep(5 * time.Minute)
+			stopSecond()
+			stopFirst()
+			// The second worker found the reservation expired with no attempt left and recorded the failure; the first one's late success must not delete that record.
+			if got := rows(t, db); len(got) != 1 || got[0].Status != "failed" {
+				t.Fatalf("rows = %+v, want the job failed as abandoned", got)
+			}
+		})
+	})
+}
+
 // A handler's error is stored even when the database could not take its text as it is.
 func TestStoresErrorsEveryDatabaseCanHold(t *testing.T) {
 	run(t, func(t *testing.T, db *database.DB) {
