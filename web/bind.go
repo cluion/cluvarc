@@ -237,6 +237,9 @@ func (p param) lookup(r *http.Request, query url.Values) (string, int) {
 	return vals[0], len(vals)
 }
 
+// formMemory is how much of a multipart form's files is held in memory; the rest goes to temporary files.
+const formMemory = 1 << 20
+
 // parseForm reads a urlencoded or multipart form body into r.PostForm; files in a multipart body stay in r.MultipartForm.
 func parseForm(w http.ResponseWriter, r *http.Request, limit int64) error {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -245,8 +248,8 @@ func parseForm(w http.ResponseWriter, r *http.Request, limit int64) error {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if mt == "multipart/form-data" {
-		// File parts stay in memory, which the body limit caps: net/http removes temporary files only for its own request, and handlers get copies of it.
-		err = r.ParseMultipartForm(limit)
+		// The router removes the temporary files when the handler returns.
+		err = r.ParseMultipartForm(formMemory)
 	} else {
 		err = r.ParseForm()
 	}

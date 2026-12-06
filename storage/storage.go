@@ -24,7 +24,8 @@ type Disk interface {
 }
 
 // File is a stored file open for reading.
-// Stat reports its size and modification time, and with Seek http.ServeContent can send it, answering range and conditional requests:
+// Stat reports its size and modification time, and with Seek http.ServeContent can send it, answering range and conditional requests.
+// A file that users uploaded goes as an attachment, which browsers download instead of showing, so an uploaded HTML or SVG file cannot run scripts on the site:
 //
 //	f, err := disk.Open(ctx, p)
 //	if errors.Is(err, fs.ErrNotExist) {
@@ -38,7 +39,10 @@ type Disk interface {
 //	if err != nil {
 //		return err
 //	}
+//	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
 //	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+//
+// To show such a file in the browser, such as an image, send Content-Security-Policy: sandbox in place of Content-Disposition.
 type File interface {
 	io.ReadSeekCloser
 	Stat() (fs.FileInfo, error)

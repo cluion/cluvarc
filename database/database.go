@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -65,26 +66,73 @@ func (db *DB) Stop(context.Context) error {
 
 // ExecContext runs a statement, in the transaction ctx carries if there is one.
 func (db *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	args = db.args(args)
 	if t := db.tx(ctx); t != nil {
-		return t.ExecContext(ctx, query, args...)
+		res, err := t.ExecContext(ctx, query, args...)
+		db.ended(t, err)
+		return res, err
 	}
 	return db.DB.ExecContext(ctx, query, args...)
 }
 
 // QueryContext runs a query, in the transaction ctx carries if there is one.
 func (db *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	args = db.args(args)
 	if t := db.tx(ctx); t != nil {
-		return t.QueryContext(ctx, query, args...)
+		rows, err := t.QueryContext(ctx, query, args...)
+		db.ended(t, err)
+		return rows, err
 	}
 	return db.DB.QueryContext(ctx, query, args...)
 }
 
 // QueryRowContext runs a query that returns at most one row, in the transaction ctx carries if there is one.
 func (db *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	args = db.args(args)
 	if t := db.tx(ctx); t != nil {
-		return t.QueryRowContext(ctx, query, args...)
+		row := t.QueryRowContext(ctx, query, args...)
+		db.ended(t, row.Err())
+		return row
 	}
 	return db.DB.QueryRowContext(ctx, query, args...)
+}
+
+// args returns args with times in UTC on SQLite, which stores them as text, so that times given in other zones compare correctly.
+func (db *DB) args(args []any) []any {
+	if db.dialect != SQLite {
+		return args
+	}
+	var out []any
+	for i, a := range args {
+		var utc time.Time
+		switch v := a.(type) {
+		case time.Time:
+			utc = v.UTC()
+		case *time.Time:
+			if v == nil {
+				continue
+			}
+			utc = v.UTC()
+		default:
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(args)
+		}
+		out[i] = utc
+	}
+	if out == nil {
+		return args
+	}
+	return out
+}
+
+// ended rolls t back when err shows that MySQL has already ended the transaction, as it does after a deadlock, so the later queries of its fn fail instead of each committing at once.
+// A lock wait timeout counts too, since with innodb_rollback_on_timeout it ends the transaction as well.
+func (db *DB) ended(t *txState, err error) {
+	if err != nil && db.dialect == MySQL && IsRetryable(err) {
+		t.abort(err)
+	}
 }
 
 // txKey keys the transaction of one DB in a context, so a transaction of another DB is never picked up.
@@ -102,7 +150,7 @@ type txState struct {
 	afterCommit []func(context.Context)
 }
 
-// abort rolls the whole transaction back when one of its savepoints failed.
+// abort rolls the whole transaction back when one of its savepoints failed, or MySQL ended it.
 // The database may have ended the transaction already, as MySQL does after a deadlock; carrying on would run later statements outside it, each committed at once.
 func (t *txState) abort(cause error) {
 	t.aborted.CompareAndSwap(nil, &cause)
@@ -136,7 +184,8 @@ func (db *DB) AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
 // It uses the database's default isolation level unless Isolation sets another.
 // Work that must wait for the commit, such as sending mail, goes in AfterCommit.
 // Called with a ctx that already carries a transaction of db, it runs fn in a savepoint instead: an error undoes only fn's work, and the outer transaction carries on or rolls back as its own fn decides.
-// If the savepoint itself fails, such as after a MySQL deadlock, which ends the whole transaction, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
+// If the savepoint itself fails, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
+// The same happens on MySQL when a query fails with a deadlock or lock wait timeout, nested or not, since MySQL may have ended the whole transaction already.
 // fn's ctx must not be used once fn returns, since its transaction has ended; queries with it then fail with sql.ErrTxDone.
 func (db *DB) Transaction(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error {
 	cfg := txConfig{attempts: 1}

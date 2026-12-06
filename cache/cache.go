@@ -23,6 +23,7 @@ type Store interface {
 var errEmptyKey = errors.New("cache: empty key")
 
 // Remember returns the cached value for key, or calls fn and caches its result as JSON for ttl.
+// The value is returned as JSON gives it back, after a miss as after a hit, so fields that JSON leaves out, such as unexported or json:"-" ones, are zero.
 // A cached value that no longer decodes into T, such as after T changed, counts as a miss and is replaced.
 // Concurrent misses of the same key and store in this process wait for one call of fn and share its result, as a hit would, or its error.
 // When the caller running fn returns because its ctx ended, or fn panics, the waiting callers merge again, so one of them runs fn.
@@ -58,7 +59,12 @@ func Remember[T any](ctx context.Context, s Store, key string, ttl time.Duration
 		flightsMu.Unlock()
 		close(f.done)
 	}()
-	v, b, err := load(ctx, s, key, ttl, fn)
+	// A caller that finished loading after this caller's Get, and so before this flight, has cached the value.
+	b, ok, err = s.Get(ctx, key)
+	var v T
+	if err == nil && !(ok && json.Unmarshal(b, &v) == nil) {
+		v, b, err = load(ctx, s, key, ttl, fn)
+	}
 	f.value, f.err, f.shared = b, err, ctx.Err() == nil
 	return v, err
 }
@@ -117,7 +123,12 @@ func load[T any](ctx context.Context, s Store, key string, ttl time.Duration, fn
 	if err := s.Set(ctx, key, b, ttl); err != nil {
 		return zero, nil, err
 	}
-	return v, b, nil
+	// The caller gets what a hit would give, so fields that JSON leaves out are zero for every caller.
+	var cached T
+	if json.Unmarshal(b, &cached) != nil {
+		return v, b, nil
+	}
+	return cached, b, nil
 }
 
 // sweepInterval bounds how often Set scans for expired entries.

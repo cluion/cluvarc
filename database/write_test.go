@@ -2,6 +2,8 @@ package database_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -108,6 +110,28 @@ func TestUpsert(t *testing.T) {
 		}
 		stored(t, db, added)
 
+		// v's primary key does not move an existing row: the row keeps its own, which v gets, while a new row takes v's.
+		free := added.ID + 100
+		moved := item{ID: free, SKU: "a", Qty: 7, Status: "new", CreatedAt: first.CreatedAt}
+		if err := items.Upsert(ctx, db, &moved, "sku"); err != nil {
+			t.Fatal(err)
+		}
+		if moved.ID != first.ID {
+			t.Fatalf("upsert of sku a with id %d gave id %d, want the row's %d", free, moved.ID, first.ID)
+		}
+		stored(t, db, moved)
+		if _, err := items.Find(ctx, db, free); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("find %d = %v, want sql.ErrNoRows", free, err)
+		}
+		chosen := item{ID: free, SKU: "d", Qty: 1}
+		if err := items.Upsert(ctx, db, &chosen, "sku"); err != nil {
+			t.Fatal(err)
+		}
+		if chosen.ID != free || chosen.Status != "new" {
+			t.Fatalf("upsert of a new sku with id %d = %+v; want that id and the defaults", free, chosen)
+		}
+		stored(t, db, chosen)
+
 		// A table without a primary key column upserts on its composite key.
 		for _, qty := range []int64{1, 3} {
 			if err := cartLines.Upsert(ctx, db, &cartLine{Cart: 1, Item: first.ID, Qty: qty}, "cart_id", "item_id"); err != nil {
@@ -185,6 +209,31 @@ func TestCaseInsensitiveMatch(t *testing.T) {
 			got, err := q.All(ctx)
 			if err != nil || len(got) != 1 || got[0].SKU != "Wireless Mouse" {
 				t.Errorf("found %+v, %v; want the mouse only", got, err)
+			}
+		}
+	})
+}
+
+// A time in any zone matches the same instant, also on SQLite, which stores times as text.
+func TestTimesInOtherZones(t *testing.T) {
+	runWrites(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		taipei := time.FixedZone("UTC+8", 8*60*60)
+		at := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+		v := item{SKU: "a", Qty: 1, CreatedAt: at.In(taipei)}
+		if err := items.Insert(ctx, db, &v); err != nil {
+			t.Fatal(err)
+		}
+		// As text, 21:59:59+08:00 sorts after 14:00:00+00:00, although it is the earlier time.
+		earlier := at.Add(-time.Second).In(taipei)
+		for _, q := range []database.Query[item]{
+			items.Query(db).Where("created_at", at),
+			items.Query(db).Where("created_at", at.In(taipei)),
+			items.Query(db).WhereOp("created_at", database.Gt, earlier),
+			items.Query(db).WhereOp("created_at", database.Gt, &earlier),
+		} {
+			if n, err := q.Count(ctx); err != nil || n != 1 {
+				t.Fatalf("count = %d, %v; want 1", n, err)
 			}
 		}
 	})

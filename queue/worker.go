@@ -9,6 +9,7 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -270,11 +271,10 @@ func WithJob(ctx context.Context, job RunningJob) context.Context {
 func (w *Worker) process(ctx context.Context, r record) error {
 	h := w.handlers[r.Job]
 	log := w.log.With("job", r.Job, "job_id", r.ID, "attempt", r.Attempts)
-	// The outcome must be recorded even while shutting down.
-	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
 	if r.Attempts > h.cfg.maxAttempts {
 		log.ErrorContext(ctx, "queue: job abandoned by a stopped worker")
+		bg, cancel := recording(ctx)
+		defer cancel()
 		w.finish(bg, log, r, map[string]any{"status": statusFailed, "attempts": h.cfg.maxAttempts, "reserved_until": 0,
 			"last_error": errAbandoned.Error(), "failed_at": time.Now().UnixMilli()})
 		return errAbandoned
@@ -283,6 +283,9 @@ func (w *Worker) process(ctx context.Context, r record) error {
 	runCtx = WithJob(runCtx, RunningJob{ID: r.ID, Name: r.Job, Attempt: r.Attempts, MaxAttempts: h.cfg.maxAttempts})
 	err := runHandler(runCtx, h, r.Payload)
 	cancelRun()
+	// The time to record the outcome starts only now, however long the handler ran.
+	bg, cancel := recording(ctx)
+	defer cancel()
 	now := time.Now()
 	var permanent permanentError
 	isPermanent := errors.As(err, &permanent)
@@ -298,14 +301,32 @@ func (w *Worker) process(ctx context.Context, r record) error {
 			"available_at": now.UnixMilli(), "reserved_until": 0})
 	case isPermanent || r.Attempts >= h.cfg.maxAttempts:
 		log.ErrorContext(ctx, "queue: job failed", "error", err)
-		w.finish(bg, log, r, map[string]any{"status": statusFailed, "reserved_until": 0, "last_error": err.Error(), "failed_at": now.UnixMilli()})
+		w.finish(bg, log, r, map[string]any{"status": statusFailed, "reserved_until": 0, "last_error": storable(err.Error()), "failed_at": now.UnixMilli()})
 	default:
 		delay := backoff(h.cfg.backoff, r.Attempts)
 		log.WarnContext(ctx, "queue: job failed; retrying", "error", err, "retry_in", delay)
 		w.finish(bg, log, r, map[string]any{"status": statusPending, "available_at": now.Add(delay).UnixMilli(),
-			"reserved_until": 0, "last_error": err.Error()})
+			"reserved_until": 0, "last_error": storable(err.Error())})
 	}
 	return err
+}
+
+// recording returns a context for recording a job's outcome, which must happen even while the worker shuts down.
+func recording(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+}
+
+// maxErrorBytes is the most of an error that is stored, as much as MySQL's TEXT column holds.
+const maxErrorBytes = 1<<16 - 1
+
+// storable makes an error's text one that every database can store: valid UTF-8 without NUL bytes, cut to maxErrorBytes.
+func storable(s string) string {
+	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
+	if len(s) > maxErrorBytes {
+		// Cutting may split a character; ToValidUTF8 drops its remaining bytes.
+		s = strings.ToValidUTF8(s[:maxErrorBytes], "")
+	}
+	return s
 }
 
 var errAbandoned = errors.New("worker stopped before the job finished")

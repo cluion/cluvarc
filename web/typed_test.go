@@ -403,9 +403,10 @@ func TestMultipartUploadLeavesNoTemporaryFiles(t *testing.T) {
 	const size = 2 << 20
 	r := web.NewRouter(slog.New(slog.DiscardHandler), web.BodyLimit(4<<20))
 	web.Post(r, "/typed", func(context.Context, upload) (upload, error) { return upload{}, nil }, web.RouteBodyLimit(4<<20))
-	r.Post("/native", func(w http.ResponseWriter, req *http.Request) error {
-		if _, err := web.Bind[upload](req); err != nil {
-			return err
+	// Bind keeps a file this large in a temporary file rather than in memory.
+	readFile := func(w http.ResponseWriter, req *http.Request) error {
+		if left, _ := os.ReadDir(tmp); len(left) == 0 {
+			return errors.New("the uploaded file is not in a temporary file")
 		}
 		f, _, err := req.FormFile("file")
 		if err != nil {
@@ -417,16 +418,29 @@ func TestMultipartUploadLeavesNoTemporaryFiles(t *testing.T) {
 			return err
 		}
 		return web.JSON(w, http.StatusOK, n)
+	}
+	r.Post("/native", func(w http.ResponseWriter, req *http.Request) error {
+		if _, err := web.Bind[upload](req); err != nil {
+			return err
+		}
+		return readFile(w, req)
+	})
+	// A handler that parses the form itself, as r.FormFile alone does, gets its temporary files removed as well.
+	r.Post("/parsed", func(w http.ResponseWriter, req *http.Request) error {
+		if err := req.ParseMultipartForm(1 << 10); err != nil {
+			return err
+		}
+		return readFile(w, req)
 	})
 	h := mustHandler(t, r)
 	body := "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n" +
 		"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n" + strings.Repeat("x", size) + "\r\n--b--\r\n"
-	for _, path := range []string{"/typed", "/native"} {
+	for _, path := range []string{"/typed", "/native", "/parsed"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || path == "/native" && rec.Body.String() != strconv.Itoa(size) {
+		if rec.Code != http.StatusOK || path != "/typed" && rec.Body.String() != strconv.Itoa(size) {
 			t.Fatalf("POST %s = %d %s", path, rec.Code, rec.Body)
 		}
 	}

@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/database/migration"
@@ -365,6 +367,73 @@ func TestPermanentFailureDuringShutdownIsKept(t *testing.T) {
 		stop()
 		if got := rows(t, db); len(got) != 1 || got[0].Status != "failed" || !strings.Contains(got[0].LastError, "gave up") {
 			t.Fatalf("rows = %+v; a permanent failure stays failed even during shutdown", got)
+		}
+	})
+}
+
+// A handler that runs longer than the time allowed for recording its outcome still has it recorded.
+func TestRecordsTheOutcomeOfLongJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := dbtest.Open(t, database.SQLite)
+		m, err := migration.New(db, queue.Migrations(db.Dialect()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Up(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		job := queue.MustJob[string]("test.long", queue.Timeout(2*time.Minute))
+		w := newWorker(db)
+		queue.Handle(w, job, func(_ context.Context, kind string) error {
+			time.Sleep(time.Minute)
+			if kind == "fails" {
+				return queue.Permanent(errBoom)
+			}
+			return nil
+		})
+		for _, kind := range []string{"succeeds", "fails"} {
+			if err := job.Dispatch(t.Context(), db, kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Drain(t.Context(), 0); !errors.Is(err, errBoom) {
+			t.Fatalf("Drain = %v, want the failed attempt's error", err)
+		}
+		if got := rows(t, db); len(got) != 1 || got[0].Status != "failed" || got[0].LastError != "boom" {
+			t.Fatalf("rows = %+v; want the finished job deleted and the failed one recorded", got)
+		}
+	})
+}
+
+// A handler's error is stored even when the database could not take its text as it is.
+func TestStoresErrorsEveryDatabaseCanHold(t *testing.T) {
+	run(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		job := queue.MustJob[string]("test.bad_error", queue.MaxAttempts(2))
+		w := newWorker(db)
+		queue.Handle(w, job, func(_ context.Context, kind string) error {
+			err := errors.New("nul \x00 bad \xff long " + strings.Repeat("é", 40000))
+			if kind == "permanent" {
+				return queue.Permanent(err)
+			}
+			return err
+		})
+		for _, kind := range []string{"retried", "permanent"} {
+			if err := job.Dispatch(ctx, db, kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Drain(ctx, 0); err == nil {
+			t.Fatal("Drain = nil, want the attempts' errors")
+		}
+		got := rows(t, db)
+		if len(got) != 2 || got[0].Status != "pending" || got[0].Attempts != 1 || got[1].Status != "failed" {
+			t.Fatalf("rows = %+v; want the first job waiting for its retry and the second failed", got)
+		}
+		for _, r := range got {
+			if !strings.HasPrefix(r.LastError, "nul  bad \uFFFD long é") || len(r.LastError) > 1<<16-1 || !utf8.ValidString(r.LastError) {
+				t.Errorf("job %d stored %d bytes starting %q; want valid UTF-8 without NUL, at most 65535 bytes", r.ID, len(r.LastError), r.LastError[:min(len(r.LastError), 20)])
+			}
 		}
 	})
 }

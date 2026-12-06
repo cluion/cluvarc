@@ -108,6 +108,7 @@ func newTyped[In, Out any](method, path string, fn func(context.Context, In) (Ou
 	// When Out is itself a pointer, its own method set has the method.
 	_, ptrSetsHeader := any(*new(Out)).(headerSetter)
 	return func(w http.ResponseWriter, r *http.Request) error {
+		defer removeFormFiles(r)
 		var in In
 		if err := b.bind(w, r, reflect.ValueOf(&in).Elem(), &cfg); err != nil {
 			return err

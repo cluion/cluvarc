@@ -209,6 +209,60 @@ func TestRememberMergesConcurrentMisses(t *testing.T) {
 	})
 }
 
+// Every caller gets the value as the cache holds it, so a field that JSON leaves out is zero after a miss as after a hit.
+func TestRememberReturnsWhatItCaches(t *testing.T) {
+	type file struct {
+		Name string `json:"name"`
+		Path string `json:"-"`
+	}
+	m := cache.NewMemory()
+	for range 2 {
+		got, err := cache.Remember(t.Context(), m, "file:1", time.Minute, func(context.Context) (file, error) {
+			return file{Name: "a.txt", Path: "uploads/a.txt"}, nil
+		})
+		if err != nil || got != (file{Name: "a.txt"}) {
+			t.Fatalf("Remember = %+v, %v; want the Path that JSON leaves out to be zero", got, err)
+		}
+	}
+}
+
+// heldStore makes the next Get, once armed, wait after reading the store until hold is closed.
+type heldStore struct {
+	cache.Store
+	mu   sync.Mutex
+	hold chan struct{}
+}
+
+func (h *heldStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	b, ok, err := h.Store.Get(ctx, key)
+	h.mu.Lock()
+	hold := h.hold
+	h.hold = nil
+	h.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	return b, ok, err
+}
+
+// A caller that missed just before another caller cached the value, and looks for a load just after it ended, gets that value without loading again.
+func TestRememberAfterALoadThatJustEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		hold := make(chan struct{})
+		s := &heldStore{Store: cache.NewMemory(), hold: hold}
+		late := remember(ctx, s, "user:1", func(context.Context) (user, error) { return user{Name: "late"}, nil })
+		synctest.Wait()
+		if r := <-remember(ctx, s, "user:1", func(context.Context) (user, error) { return user{Name: "first"}, nil }); r.err != nil || r.u.Name != "first" {
+			t.Fatalf("first Remember = %+v, %v", r.u, r.err)
+		}
+		close(hold)
+		if r := <-late; r.err != nil || r.u.Name != "first" {
+			t.Fatalf("late Remember = %+v, %v; want the cached value, not a load of its own", r.u, r.err)
+		}
+	})
+}
+
 func TestRememberSharesErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()

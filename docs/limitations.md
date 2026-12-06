@@ -18,7 +18,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 
 - Query, header and form parameters bind to single values only, not to slices or pointers. They take strings, bools, numbers, `time.Duration` and types with an `UnmarshalText` method; `time.Time` takes RFC 3339 only.
   A custom type with `UnmarshalText` covers other formats, such as a date without a time, or tells an absent parameter from a zero one.
-- A form's files are held in memory, within the body limit, and stay in `r.MultipartForm`. An upload too large for memory needs a native handler that reads `r.MultipartReader()` itself.
+- A form's files stay in `r.MultipartForm` while the handler runs: up to 1 MiB of them in memory and the rest in temporary files, which the router deletes when the handler returns. To stream an upload instead, such as straight to storage, read `r.MultipartReader()` in a native handler.
 - JSON member names must match the field's name or `json` tag exactly, as in `encoding/json/v2`: `{"Name":"Ada"}` does not fill a field tagged `json:"name"`.
 - Middleware sees the error a handler returns, but not the status code the error becomes.
 - To close the connection after an error in a response that has started, the router panics with `http.ErrAbortHandler`, which net/http's server recovers.
@@ -47,7 +47,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - Text comparison follows the column collation: MySQL ignores case for `=` and `LIKE` by default, PostgreSQL does not, and SQLite's `LIKE` ignores ASCII case only. `IEq` and `ILike` ignore case on all three, but SQLite folds ASCII letters only.
 - SQLite transactions are `DEFERRED` unless the DSN sets `_txlock=immediate`, as the project template does: a deferred one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
 - `IsUniqueViolation`, `IsForeignKeyViolation` and `IsRetryable` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only, and the first two do not say which constraint failed.
-- SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. Store UTC times, and add `_time_format=sqlite` to the DSN when SQL needs to work with them.
+- SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. `DB` passes times to SQLite in UTC, so that the text compares in time order; add `_time_format=sqlite` to the DSN when SQL needs to work with them.
 - A transaction lives in the ctx that `Transaction` passes to its function: only `DB`'s `ExecContext`, `QueryContext` and `QueryRowContext`, and so tables and queries, take part in it.
   The embedded `*sql.DB` never does, and neither does a goroutine that outlives the function.
   The transaction has one connection: goroutines that share its ctx wait for each other, and their nested transactions would interleave, so use it from one goroutine at a time.

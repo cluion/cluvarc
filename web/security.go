@@ -161,6 +161,15 @@ func limitBody(h Handler, n int64) Handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		r2 := *r
 		r2.Body = http.MaxBytesReader(w, r.Body, n)
+		defer removeFormFiles(&r2)
 		return h(w, &r2)
+	}
+}
+
+// removeFormFiles deletes the temporary files of r's multipart form.
+// net/http does so only for the request it made, and handlers get copies of it.
+func removeFormFiles(r *http.Request) {
+	if r.MultipartForm != nil {
+		_ = r.MultipartForm.RemoveAll() // net/http ignores this error too; the files are in the system's temporary directory
 	}
 }

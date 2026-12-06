@@ -188,7 +188,7 @@ func (t *Table[T]) Insert(ctx context.Context, q Executor, v *T) error {
 
 // Upsert inserts v or, when a row with the same keys exists, sets that row's other columns to v's.
 // keys are the primary key unless given, and other columns need a unique constraint on exactly them.
-// Columns the database fills on insert keep their values in an existing row; v gets the row's values of those columns.
+// An existing row keeps its primary key, and so do columns the database fills on insert; v gets the row's values of those columns.
 // On MySQL, which needs 8.0.19 or later here, a duplicate on any unique key, whatever keys say, updates that row.
 func (t *Table[T]) Upsert(ctx context.Context, q Executor, v *T, keys ...string) error {
 	if len(keys) == 0 {
@@ -231,6 +231,10 @@ func (t *Table[T]) insert(ctx context.Context, q Executor, v *T, keys []string) 
 	generated := slices.Contains(filled, t.m.pk)
 	if keys != nil {
 		t.conflictSQL(&b, d, keys, written, generated)
+		// An existing row keeps its primary key, which v gets.
+		if t.m.pk >= 0 && !generated && !slices.Contains(keys, t.m.columns[t.m.pk].name) {
+			filled = append(slices.Clip(filled), t.m.pk)
+		}
 	}
 	if len(filled) == 0 {
 		if _, err := q.ExecContext(ctx, b.String(), args...); err != nil {
@@ -257,11 +261,12 @@ func (t *Table[T]) insert(ctx context.Context, q Executor, v *T, keys []string) 
 	if err != nil {
 		return t.errorf("%s: %w", action, err)
 	}
-	return t.readBack(ctx, q, rv, res, filled, generated, action)
+	return t.readBack(ctx, q, rv, res, filled, generated, keys, action)
 }
 
-// readBack stores in rv what the database filled in, for MySQL, which has no RETURNING: the generated key from res and the default columns from the row.
-func (t *Table[T]) readBack(ctx context.Context, q Executor, rv reflect.Value, res sql.Result, filled []int, generated bool, action string) error {
+// readBack stores in rv what the database filled in, for MySQL, which has no RETURNING: the generated key from res and the other filled columns from the row.
+// An upsert that did not generate the key finds the row by its keys, since an existing row keeps its own primary key.
+func (t *Table[T]) readBack(ctx context.Context, q Executor, rv reflect.Value, res sql.Result, filled []int, generated bool, keys []string, action string) error {
 	pk := t.m.columns[t.m.pk]
 	if generated {
 		id, err := res.LastInsertId()
@@ -277,7 +282,15 @@ func (t *Table[T]) readBack(ctx context.Context, q Executor, rv reflect.Value, r
 			return nil
 		}
 	}
-	row, err := t.Query(q).Where(pk.name, rv.FieldByIndex(pk.index).Interface()).First(ctx)
+	find := t.Query(q)
+	if keys != nil && !generated {
+		for _, k := range keys {
+			find = find.Where(k, rv.FieldByIndex(t.m.columns[t.m.byName[k]].index).Interface())
+		}
+	} else {
+		find = find.Where(pk.name, rv.FieldByIndex(pk.index).Interface())
+	}
+	row, err := find.First(ctx)
 	if err != nil {
 		return t.errorf("%s: read default columns: %w", action, err)
 	}
@@ -321,7 +334,7 @@ func (t *Table[T]) insertSQL(b *strings.Builder, d *Dialect, rv reflect.Value, w
 }
 
 // conflictSQL writes the clause that turns an insert into an update of the row with the same keys.
-// The update sets every written column but the keys, and at least one column, so that RETURNING and MySQL's LAST_INSERT_ID still give the row.
+// The update sets every written column but the keys and the primary key, and at least one column, so that RETURNING and MySQL's LAST_INSERT_ID still give the row.
 func (t *Table[T]) conflictSQL(b *strings.Builder, d *Dialect, keys []string, written []int, generated bool) {
 	quote := func(name string) string {
 		var q strings.Builder
@@ -334,7 +347,8 @@ func (t *Table[T]) conflictSQL(b *strings.Builder, d *Dialect, keys []string, wr
 	}
 	var set []string
 	for _, i := range written {
-		if name := t.m.columns[i].name; !slices.Contains(keys, name) {
+		// The primary key stays, as other rows may refer to it.
+		if name := t.m.columns[i].name; !slices.Contains(keys, name) && i != t.m.pk {
 			set = append(set, quote(name)+" = "+from+quote(name))
 		}
 	}

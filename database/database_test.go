@@ -618,6 +618,83 @@ func TestRetriesTransactionsThatLoseADeadlock(t *testing.T) {
 	})
 }
 
+// On MySQL, a deadlock ends the whole transaction, so a function that carries on after it must not commit its later queries one by one.
+func TestDeadlockEndsAMySQLTransaction(t *testing.T) {
+	db := dbtest.Open(t, database.MySQL)
+	ctx := t.Context()
+	dbtest.Exec(t, db, "CREATE TABLE dl_accounts (id BIGINT PRIMARY KEY, v BIGINT NOT NULL)")
+	dbtest.Exec(t, db, "CREATE TABLE dl_notes (id BIGINT AUTO_INCREMENT PRIMARY KEY, n BIGINT)")
+	lockRow2 := map[string]func(ctx context.Context) error{
+		"exec": func(ctx context.Context) error {
+			_, err := db.ExecContext(ctx, "UPDATE dl_accounts SET v = v + 1 WHERE id = 2")
+			return err
+		},
+		"query": func(ctx context.Context) error {
+			rows, err := db.QueryContext(ctx, "SELECT v FROM dl_accounts WHERE id = 2 FOR UPDATE")
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+			}
+			return rows.Err()
+		},
+		"query row": func(ctx context.Context) error {
+			var v int64
+			return db.QueryRowContext(ctx, "SELECT v FROM dl_accounts WHERE id = 2 FOR UPDATE").Scan(&v)
+		},
+	}
+	for name, lock := range lockRow2 {
+		t.Run(name, func(t *testing.T) {
+			dbtest.Exec(t, db, "DELETE FROM dl_accounts")
+			dbtest.Exec(t, db, "DELETE FROM dl_notes")
+			dbtest.Exec(t, db, "INSERT INTO dl_accounts VALUES (1, 0), (2, 0)")
+			// The other transaction changes more rows, so InnoDB picks ours to roll back.
+			other, err := db.DB.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback()
+			for range 20 {
+				if _, err := other.Exec("INSERT INTO dl_notes (n) VALUES (0)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := other.Exec("UPDATE dl_accounts SET v = v + 1 WHERE id = 2"); err != nil {
+				t.Fatal(err)
+			}
+			var deadlock, after error
+			var wg sync.WaitGroup
+			committed := false
+			err = db.Transaction(ctx, func(ctx context.Context) error {
+				if _, err := db.ExecContext(ctx, "UPDATE dl_accounts SET v = v + 1 WHERE id = 1"); err != nil {
+					return err
+				}
+				// Once this transaction waits for row 2, the other one asks for row 1.
+				wg.Go(func() {
+					time.Sleep(300 * time.Millisecond)
+					other.Exec("UPDATE dl_accounts SET v = v + 1 WHERE id = 1")
+				})
+				deadlock = lock(ctx)
+				_, after = db.ExecContext(ctx, "INSERT INTO dl_notes (n) VALUES (1)")
+				db.AfterCommit(ctx, func(context.Context) { committed = true })
+				return nil
+			})
+			wg.Wait()
+			if !database.IsRetryable(deadlock) {
+				t.Fatalf("the query waiting for row 2 = %v, want a deadlock", deadlock)
+			}
+			if !database.IsRetryable(err) || !errors.Is(after, sql.ErrTxDone) || committed {
+				t.Fatalf("Transaction = %v, the insert after the deadlock = %v, AfterCommit ran: %v; want the deadlock, sql.ErrTxDone and no AfterCommit", err, after, committed)
+			}
+			var notes int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dl_notes WHERE n = 1").Scan(&notes); err != nil || notes != 0 {
+				t.Fatalf("notes = %d, %v; want none committed", notes, err)
+			}
+		})
+	}
+}
+
 func TestTransactionIsolation(t *testing.T) {
 	dbtest.Run(t, func(t *testing.T, db *database.DB) {
 		ctx := t.Context()
