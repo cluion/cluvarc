@@ -47,7 +47,8 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - Quoted identifiers keep their case, so names must match the schema exactly. Lower case everywhere avoids differences between PostgreSQL and the others.
 - Text comparison follows the column collation: MySQL ignores case for `=` and `LIKE` by default, PostgreSQL does not, and SQLite's `LIKE` ignores ASCII case only. `IEq` and `ILike` ignore case on all three, but SQLite folds ASCII letters only.
 - SQLite transactions are `DEFERRED` unless the DSN sets `_txlock=immediate`, as the project template does: a deferred one that reads and then writes while another connection writes fails at once with `SQLITE_BUSY`.
-- `IsUniqueViolation`, `IsForeignKeyViolation` and `IsRetryable` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only, and the first two do not say which constraint failed.
+- `IsUniqueViolation`, `IsForeignKeyViolation`, `IsRetryable` and `ConstraintName` recognize the errors of pgx, modernc.org/sqlite and go-sql-driver/mysql only.
+- `ConstraintName` returns "" on SQLite, whose errors list only the columns; on MySQL the primary key is always `PRIMARY`.
 - SQLite has no time type: modernc.org/sqlite stores a `time.Time` as text in Go's format, which SQLite's date functions cannot read. `DB` passes times to SQLite in UTC, so that the text compares in time order; add `_time_format=sqlite` to the DSN when SQL needs to work with them.
 - A transaction lives in the ctx that `Transaction` passes to its function: only `DB`'s `ExecContext`, `QueryContext` and `QueryRowContext`, and so tables and queries, take part in it.
   The embedded `*sql.DB` never does, and neither does a goroutine that outlives the function.

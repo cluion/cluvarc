@@ -3,6 +3,7 @@ package database
 import (
 	"errors"
 	"reflect"
+	"strings"
 )
 
 // IsUniqueViolation reports whether err, or an error it wraps, is a unique or primary key violation.
@@ -12,6 +13,41 @@ func IsUniqueViolation(err error) bool { return classify(err) == unique }
 // IsForeignKeyViolation reports whether err, or an error it wraps, is a foreign key violation, in either direction: a row that refers to a missing one, or a delete of a row that others still refer to.
 // It recognizes the same drivers as IsUniqueViolation.
 func IsForeignKeyViolation(err error) bool { return classify(err) == foreignKey }
+
+// ConstraintName returns the name of the constraint that the unique or foreign key violation in err broke, or "" when the error does not name it.
+// PostgreSQL names every constraint, MySQL names keys, with PRIMARY for the primary key, and SQLite names none, since its errors list only the columns.
+// Name the constraints in the migrations, such as CONSTRAINT orders_key_uq UNIQUE (user_id, idempotency_key), so the names match on PostgreSQL and MySQL; the names the databases make up differ.
+func ConstraintName(err error) string {
+	kind := classify(err)
+	if kind != unique && kind != foreignKey {
+		return ""
+	}
+	var pg interface{ SQLState() string }
+	if errors.As(err, &pg) {
+		return stringField(reflect.ValueOf(pg), "ConstraintName")
+	}
+	my, ok := mysqlError(err)
+	if !ok {
+		return ""
+	}
+	msg := stringField(my, "Message")
+	if kind == unique {
+		// Duplicate entry 'a-b' for key 'orders.orders_key_uq'; MySQL before 8.0.19 and MariaDB leave out the table.
+		i := strings.LastIndex(msg, " for key '")
+		if i < 0 {
+			return ""
+		}
+		key := strings.TrimSuffix(msg[i+len(" for key '"):], "'")
+		return key[strings.LastIndexByte(key, '.')+1:]
+	}
+	// Cannot add or update a child row: a foreign key constraint fails (`app`.`orders`, CONSTRAINT `orders_user_fk` FOREIGN KEY (`user_id`) REFERENCES ...
+	if _, rest, ok := strings.Cut(msg, ", CONSTRAINT `"); ok {
+		if name, _, ok := strings.Cut(rest, "` FOREIGN KEY"); ok {
+			return name
+		}
+	}
+	return ""
+}
 
 // IsRetryable reports whether err, or an error it wraps, means that a transaction lost a conflict with another and may succeed when run again from the start.
 // Those errors are a deadlock or serialization failure on PostgreSQL, a deadlock or lock wait timeout on MySQL, and a busy database on SQLite.
@@ -63,27 +99,44 @@ func classify(err error) errorKind {
 	return otherError
 }
 
-// mysqlNumber finds a *mysql.MySQLError in err's tree by its type name, since importing the driver would register it in every app.
 func mysqlNumber(err error) (uint16, bool) {
+	if e, ok := mysqlError(err); ok {
+		if n := e.FieldByName("Number"); n.Kind() == reflect.Uint16 {
+			return uint16(n.Uint()), true
+		}
+	}
+	return 0, false
+}
+
+// mysqlError finds a *mysql.MySQLError in err's tree by its type name, since importing the driver would register it in every app, and returns the struct.
+func mysqlError(err error) (reflect.Value, bool) {
 	if err == nil {
-		return 0, false
+		return reflect.Value{}, false
 	}
 	if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && !v.IsNil() {
 		if e := v.Elem(); e.Kind() == reflect.Struct && e.Type().Name() == "MySQLError" && e.Type().PkgPath() == "github.com/go-sql-driver/mysql" {
-			if n := e.FieldByName("Number"); n.Kind() == reflect.Uint16 {
-				return uint16(n.Uint()), true
-			}
+			return e, true
 		}
 	}
 	switch u := err.(type) {
 	case interface{ Unwrap() error }:
-		return mysqlNumber(u.Unwrap())
+		return mysqlError(u.Unwrap())
 	case interface{ Unwrap() []error }:
 		for _, e := range u.Unwrap() {
-			if n, ok := mysqlNumber(e); ok {
-				return n, true
+			if v, ok := mysqlError(e); ok {
+				return v, true
 			}
 		}
 	}
-	return 0, false
+	return reflect.Value{}, false
+}
+
+// stringField returns the string field name of the struct that v holds or points to, or "".
+func stringField(v reflect.Value, name string) string {
+	if v = reflect.Indirect(v); v.Kind() == reflect.Struct {
+		if f := v.FieldByName(name); f.Kind() == reflect.String {
+			return f.String()
+		}
+	}
+	return ""
 }

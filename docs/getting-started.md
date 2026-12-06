@@ -153,6 +153,8 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 })
 ```
 
+When a table has more than one unique constraint, `database.ConstraintName(err)` says which one failed on PostgreSQL and MySQL; name the constraints in the migrations, such as `CONSTRAINT orders_key_uq UNIQUE (user_id, idempotency_key)`, so the names match on both.
+
 Everything that uses `db` with the `ctx` that `Transaction` passes takes part, including other modules' services and `queue` dispatches.
 A `Transaction` inside another runs as a savepoint, so its error, or a panic that the caller recovers, undoes only its own work.
 On PostgreSQL a failed statement makes the rest of the transaction fail until it is undone. To carry on after an error you expect, such as a unique violation, run that statement in a `Transaction` of its own inside the outer one.
