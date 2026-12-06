@@ -112,6 +112,7 @@ func (db *DB) tx(ctx context.Context) *txState {
 // Transaction runs fn in a transaction that fn's ctx carries: every query that db runs with that ctx, through tables, queries and the services that use them, takes part in it.
 // It commits when fn returns nil and rolls back when fn returns an error or panics.
 // With MaxAttempts it runs fn again after a deadlock or another error that IsRetryable recognizes.
+// It uses the database's default isolation level; on PostgreSQL, SET TRANSACTION ISOLATION LEVEL as fn's first statement changes it.
 // Called with a ctx that already carries a transaction of db, it runs fn in a savepoint instead: an error undoes only fn's work, and the outer transaction carries on or rolls back as its own fn decides.
 // If the savepoint itself fails, such as after a MySQL deadlock, which ends the whole transaction, the outer transaction is rolled back too: its later queries fail with sql.ErrTxDone, and its Transaction returns an error.
 // fn's ctx must not be used once fn returns, since its transaction has ended; queries with it then fail with sql.ErrTxDone.
