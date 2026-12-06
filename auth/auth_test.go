@@ -40,7 +40,7 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 		r := web.NewRouter(slog.New(slog.DiscardHandler))
 		r.Use(a.tokens.Middleware, a.sessions.Middleware)
 		r.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
-			if err := a.sessions.Login(r.Context(), r.URL.Query().Get("user")); err != nil {
+			if err := a.sessions.Login(r.Context(), r.URL.Query().Get("user"), r.URL.Query()["role"]...); err != nil {
 				return err
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -74,6 +74,13 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 		r.Group("", func(r *web.Router) {
 			r.Use(auth.SessionRequired)
 			r.Get("/session-only", func(w http.ResponseWriter, _ *http.Request) error {
+				w.WriteHeader(http.StatusNoContent)
+				return nil
+			})
+		})
+		r.Group("/admin", func(r *web.Router) {
+			r.Use(auth.RequireRole("admin", "editor"))
+			r.Get("", func(w http.ResponseWriter, _ *http.Request) error {
 				w.WriteHeader(http.StatusNoContent)
 				return nil
 			})
@@ -135,7 +142,7 @@ func TestSessionLifecycle(t *testing.T) {
 			first.Path != "/" || first.MaxAge != 0 || !first.Expires.IsZero() {
 			t.Fatalf("cookie = %+v; want a secure, HttpOnly, SameSite=Lax browser-session cookie", first)
 		}
-		if code, body := a.whoAmI(first, ""); code != 200 || body != `{"ID":"42","TokenID":0}` {
+		if code, body := a.whoAmI(first, ""); code != 200 || body != `{"ID":"42","TokenID":0,"Roles":[]}` {
 			t.Fatalf("/me = %d %s", code, body)
 		}
 		var stored string
@@ -304,7 +311,7 @@ func TestTokens(t *testing.T) {
 		if err != nil || plain == "" || tok.Name != "cli" || !tok.ExpiresAt.IsZero() {
 			t.Fatalf("Issue = %+v, %q, %v", tok, plain, err)
 		}
-		if code, body := a.whoAmI(nil, "Bearer "+plain); code != 200 || body != `{"ID":"7","TokenID":`+itoa(tok.ID)+`}` {
+		if code, body := a.whoAmI(nil, "Bearer "+plain); code != 200 || body != `{"ID":"7","TokenID":`+itoa(tok.ID)+`,"Roles":[]}` {
 			t.Fatalf("/me with token = %d %s", code, body)
 		}
 		var stored string
@@ -402,6 +409,87 @@ func TestRevokeUserInTransaction(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRoles(t *testing.T) {
+	run(t, func(t *testing.T, a app) {
+		ctx := t.Context()
+		admin := a.login(t, "1&role=admin&role=billing", nil)
+		member := a.login(t, "2", nil)
+		_, adminToken, err := a.tokens.Issue(ctx, "1", "cli", 0, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, editorToken, err := a.tokens.Issue(ctx, "3", "cli", 0, "editor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body := a.whoAmI(admin, ""); code != 200 || !strings.Contains(body, `"Roles":["admin","billing"]`) {
+			t.Fatalf("/me = %d %s; want the roles given to Login", code, body)
+		}
+		check := func(name string, cookie *http.Cookie, authorization string, want int) {
+			t.Helper()
+			if rec := a.call(http.MethodGet, "/admin", cookie, authorization); rec.Code != want {
+				t.Errorf("%s: /admin = %d, want %d", name, rec.Code, want)
+			}
+		}
+		check("anonymous", nil, "", 401)
+		check("member", member, "", 403)
+		check("admin session", admin, "", 204)
+		check("admin token", nil, "Bearer "+adminToken, 204)
+		check("editor token", nil, "Bearer "+editorToken, 204)
+
+		// A rolled back change keeps the roles; a committed one reaches every session and token of the user only.
+		for _, commit := range []bool{false, true} {
+			err := a.db.Transaction(ctx, func(ctx context.Context) error {
+				if err := auth.SetRoles(ctx, a.db, "1", "viewer"); err != nil {
+					return err
+				}
+				if !commit {
+					return errors.New("roll back")
+				}
+				return nil
+			})
+			if commit != (err == nil) {
+				t.Fatalf("Transaction = %v", err)
+			}
+		}
+		check("demoted session", admin, "", 403)
+		check("demoted token", nil, "Bearer "+adminToken, 403)
+		check("other user's token", nil, "Bearer "+editorToken, 204)
+		if code, body := a.whoAmI(nil, "Bearer "+adminToken); code != 200 || !strings.Contains(body, `"Roles":["viewer"]`) {
+			t.Fatalf("/me = %d %s; want the new roles", code, body)
+		}
+
+		// The column holds 1024 bytes of roles in every database.
+		long := strings.Repeat("r", 1024)
+		if err := auth.SetRoles(ctx, a.db, "3", long); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := a.whoAmI(nil, "Bearer "+editorToken); code != 200 || !strings.Contains(body, `"Roles":["`+long+`"]`) {
+			t.Fatalf("/me with 1024 bytes of roles = %d, %d bytes", code, len(body))
+		}
+		for _, roles := range [][]string{{""}, {"a b"}, {"a\tb"}, {long, "r"}, {long + "r"}} {
+			if err := auth.SetRoles(ctx, a.db, "3", roles...); err == nil {
+				t.Errorf("SetRoles(%.20q) should fail", roles)
+			}
+			if _, _, err := a.tokens.Issue(ctx, "3", "cli", 0, roles...); err == nil {
+				t.Errorf("Issue with roles %.20q should fail", roles)
+			}
+		}
+		if rec := a.call(http.MethodPost, "/login?user=4&role=a+b", nil, ""); rec.Code != 500 {
+			t.Errorf("Login with an invalid role = %d, want 500", rec.Code)
+		}
+	})
+}
+
+func TestRequireRolePanicsWithoutRoles(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("RequireRole() should panic")
+		}
+	}()
+	auth.RequireRole()
 }
 
 func TestAuthorize(t *testing.T) {

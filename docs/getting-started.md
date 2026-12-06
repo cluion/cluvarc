@@ -272,6 +272,22 @@ http.Redirect(w, r, "/notes", http.StatusSeeOther)
 The next page reads it with `sessions.TakeFlash(r.Context())`, which removes it, and shows it in its template.
 It travels in a cookie for up to a minute, so both routes need `sessions.Middleware`; signed-out users get messages too.
 
+Roles, such as "admin", go to `Login`, and to `Tokens.Issue` for API tokens. The session or token keeps them, so `auth.RequireRole` checks them without loading the user:
+
+```go
+if err := sessions.Login(r.Context(), userID, user.Role); err != nil {
+	return err
+}
+
+router.Group("/admin", func(r *web.Router) {
+	r.Use(auth.LoginRedirect("/login"), auth.RequireRole("admin"))
+	r.Get("", dashboard)
+})
+```
+
+- `RequireRole` answers 403 to a signed-in user with none of the roles; handlers and policies read them with `auth.UserFrom(ctx)` and `User.HasRole`.
+- When a user's roles change, call `auth.SetRoles(ctx, db, userID, roles...)` in the same transaction. Otherwise their sessions and tokens keep the old roles until they end, and a token without an expiry never does.
+
 Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
 
 - A request other than GET, HEAD and OPTIONS gets 403 when the browser's `Sec-Fetch-Site` header says it comes from another site or origin, including a sibling subdomain or another port on the same host.

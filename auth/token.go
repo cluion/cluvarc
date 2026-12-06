@@ -22,6 +22,7 @@ type tokenRow struct {
 	ID         int64  `db:"id,pk"`
 	UserID     string `db:"user_id"`
 	Name       string `db:"name"`
+	Roles      string `db:"roles"`
 	Hash       string `db:"hash"`
 	CreatedAt  int64  `db:"created_at"`
 	LastUsedAt int64  `db:"last_used_at"`
@@ -64,9 +65,9 @@ func NewTokens(db *database.DB) *Tokens {
 	return &Tokens{db: db}
 }
 
-// Issue creates a token for userID that expires after ttl, or never when ttl is 0, and returns it with its plaintext.
+// Issue creates a token for userID that carries roles and expires after ttl, or never when ttl is 0, and returns it with its plaintext.
 // Show the plaintext to the user once; it cannot be recovered.
-func (t *Tokens) Issue(ctx context.Context, userID, name string, ttl time.Duration) (Token, string, error) {
+func (t *Tokens) Issue(ctx context.Context, userID, name string, ttl time.Duration, roles ...string) (Token, string, error) {
 	switch {
 	case userID == "":
 		return Token{}, "", errors.New("auth: Issue with an empty user ID")
@@ -75,9 +76,13 @@ func (t *Tokens) Issue(ctx context.Context, userID, name string, ttl time.Durati
 	case ttl < 0:
 		return Token{}, "", fmt.Errorf("auth: token lifetime %s must not be negative", ttl)
 	}
+	joined, err := joinRoles(roles)
+	if err != nil {
+		return Token{}, "", err
+	}
 	plain := rand.Text()
 	now := time.Now()
-	row := tokenRow{UserID: userID, Name: name, Hash: digest(plain), CreatedAt: now.UnixMilli()}
+	row := tokenRow{UserID: userID, Name: name, Roles: joined, Hash: digest(plain), CreatedAt: now.UnixMilli()}
 	if ttl > 0 {
 		row.ExpiresAt = now.Add(ttl).UnixMilli()
 	}
@@ -140,7 +145,7 @@ func (t *Tokens) Middleware(next web.Handler) web.Handler {
 		if !ok {
 			return invalidToken(w)
 		}
-		return next(w, r.WithContext(WithUser(r.Context(), User{ID: row.UserID, TokenID: row.ID})))
+		return next(w, r.WithContext(WithUser(r.Context(), User{ID: row.UserID, TokenID: row.ID, Roles: strings.Fields(row.Roles)})))
 	}
 }
 

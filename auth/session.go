@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.cluion.com/cluvarc/database"
@@ -32,6 +33,7 @@ const touchInterval = time.Minute
 type sessionRow struct {
 	ID         string `db:"id,pk"`
 	UserID     string `db:"user_id"`
+	Roles      string `db:"roles"`
 	CreatedAt  int64  `db:"created_at"`
 	LastSeenAt int64  `db:"last_seen_at"`
 }
@@ -109,7 +111,7 @@ func (s *Sessions) Middleware(next web.Handler) web.Handler {
 			if ok {
 				st.current = row.ID
 				if _, known := UserFrom(ctx); !known {
-					ctx = WithUser(ctx, User{ID: row.UserID})
+					ctx = WithUser(ctx, User{ID: row.UserID, Roles: strings.Fields(row.Roles)})
 				}
 			} else {
 				st.clear = true
@@ -152,11 +154,11 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 	return row, true, nil
 }
 
-// Login signs userID in with a new session and ends the request's current one, so a session ID planted before sign-in is useless.
+// Login signs userID in with a new session that carries roles, and ends the request's current one, so a session ID planted before sign-in is useless.
 // The cookie is sent when the response starts, unless its status is 400 or higher.
 // So if the handler returns an error, or middleware turns one into an error page, no cookie is sent and the previous session has already ended, so the user is signed out.
 // A response the handler started before failing, such as a redirect, carries the cookie.
-func (s *Sessions) Login(ctx context.Context, userID string) error {
+func (s *Sessions) Login(ctx context.Context, userID string, roles ...string) error {
 	st, err := s.state(ctx)
 	if err != nil {
 		return err
@@ -164,9 +166,13 @@ func (s *Sessions) Login(ctx context.Context, userID string) error {
 	if userID == "" {
 		return errors.New("auth: Login with an empty user ID")
 	}
+	joined, err := joinRoles(roles)
+	if err != nil {
+		return err
+	}
 	value := rand.Text()
 	now := time.Now().UnixMilli()
-	row := sessionRow{ID: digest(value), UserID: userID, CreatedAt: now, LastSeenAt: now}
+	row := sessionRow{ID: digest(value), UserID: userID, Roles: joined, CreatedAt: now, LastSeenAt: now}
 	err = s.db.Transaction(ctx, func(ctx context.Context) error {
 		if err := sessionRows.Insert(ctx, s.db, &row); err != nil {
 			return err

@@ -72,6 +72,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - There is no long-lived "remember me" session; sessions do not record the IP address or user agent.
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
 - A flash is one message of at most 1024 bytes; to show a kind, such as an error or a notice, put it in the message.
+- `auth.User` carries the ID and roles only; other details, such as a name for the page header, are for the app to load.
 
 ## Command-line tool
 

@@ -1,0 +1,2 @@
+ALTER TABLE cluvarc_sessions ADD COLUMN roles TEXT NOT NULL DEFAULT '';
+ALTER TABLE cluvarc_tokens ADD COLUMN roles TEXT NOT NULL DEFAULT '';

@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode"
 
 	"go.cluion.com/cluvarc"
 	"go.cluion.com/cluvarc/database"
@@ -45,7 +47,13 @@ type User struct {
 	ID string
 	// TokenID is the API token that authenticated the request, or 0 for a session.
 	TokenID int64
+	// Roles are the roles given to Sessions.Login or Tokens.Issue, such as "admin".
+	// They are kept with the session or token, so no request has to look them up; SetRoles changes them.
+	Roles []string
 }
+
+// HasRole reports whether u has role.
+func (u User) HasRole(role string) bool { return slices.Contains(u.Roles, role) }
 
 type userKey struct{}
 
@@ -128,6 +136,22 @@ func SessionRequired(next web.Handler) web.Handler {
 	})
 }
 
+// RequireRole is Required that also rejects users with none of roles, such as "admin", with 403.
+// It panics without a role.
+func RequireRole(roles ...string) web.Middleware {
+	if len(roles) == 0 {
+		panic("auth: RequireRole needs a role")
+	}
+	return func(next web.Handler) web.Handler {
+		return Required(func(w http.ResponseWriter, r *http.Request) error {
+			if u, _ := UserFrom(r.Context()); !slices.ContainsFunc(roles, u.HasRole) {
+				return ErrForbidden
+			}
+			return next(w, r)
+		})
+	}
+}
+
 // Authorize runs policy for the authenticated user and r.
 // It returns ErrUnauthenticated without a user; policy returns ErrForbidden to deny, and other errors pass through.
 func Authorize[R any](ctx context.Context, policy func(context.Context, User, R) error, r R) error {
@@ -147,6 +171,40 @@ func RevokeUser(ctx context.Context, q database.Executor, userID string) error {
 		return fmt.Errorf("auth: revoke tokens: %w", err)
 	}
 	return nil
+}
+
+// SetRoles replaces the roles of every session and API token of the user.
+// Call it with the ctx of the transaction that changes the user's roles; otherwise they keep the old roles until they end.
+func SetRoles(ctx context.Context, q database.Executor, userID string, roles ...string) error {
+	joined, err := joinRoles(roles)
+	if err != nil {
+		return err
+	}
+	set := map[string]any{"roles": joined}
+	if _, err := sessionRows.Query(q).Where("user_id", userID).Update(ctx, set); err != nil {
+		return fmt.Errorf("auth: set roles of sessions: %w", err)
+	}
+	if _, err := tokenRows.Query(q).Where("user_id", userID).Update(ctx, set); err != nil {
+		return fmt.Errorf("auth: set roles of tokens: %w", err)
+	}
+	return nil
+}
+
+// maxRoles matches the roles column.
+const maxRoles = 1024
+
+// joinRoles checks roles and joins them with spaces for the roles column, which strings.Fields splits again.
+func joinRoles(roles []string) (string, error) {
+	for _, r := range roles {
+		if r == "" || strings.ContainsFunc(r, unicode.IsSpace) {
+			return "", fmt.Errorf("auth: invalid role %q: a role must not be empty or contain spaces", r)
+		}
+	}
+	joined := strings.Join(roles, " ")
+	if len(joined) > maxRoles {
+		return "", fmt.Errorf("auth: roles take %d bytes, more than %d", len(joined), maxRoles)
+	}
+	return joined, nil
 }
 
 // digest is how session IDs and tokens are stored, so a leaked table cannot be used to sign in.
