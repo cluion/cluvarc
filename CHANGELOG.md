@@ -3,6 +3,12 @@
 All notable changes are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/); before v1.0.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Added
+
+- Session management: `Sessions.List` gives each session's user agent and end, `Sessions.Revoke` signs one device out, `Sessions.RevokeOthers` keeps only the request's session, and `auth.SessionID` names the request's own. Sessions record the User-Agent header at sign-in; run the migrations, which add `cluvarc_sessions.user_agent`.
+
 ## [0.1.0] - 2026-12-07
 
 The first public preview.

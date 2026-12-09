@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.cluion.com/cluvarc/database"
 	"go.cluion.com/cluvarc/web"
@@ -31,10 +33,14 @@ const (
 // touchInterval limits how often a session's last activity is written; with an idle timeout under 10 minutes, a tenth of it is used.
 const touchInterval = time.Minute
 
+// maxUserAgent matches the user_agent column.
+const maxUserAgent = 255
+
 type sessionRow struct {
 	ID         string `db:"id,pk"`
 	UserID     string `db:"user_id"`
 	Roles      string `db:"roles"`
+	UserAgent  string `db:"user_agent"`
 	CreatedAt  int64  `db:"created_at"`
 	LastSeenAt int64  `db:"last_seen_at"`
 	// ExpiresAt is when a session that Remember kept ends, or 0 for one that IdleTimeout and Lifetime end.
@@ -42,6 +48,18 @@ type sessionRow struct {
 }
 
 var sessionRows = database.MustTable[sessionRow]("cluvarc_sessions")
+
+// Session describes a signed-in session, such as for a list of the user's devices.
+type Session struct {
+	// ID is a digest of the cookie value, which cannot be used to sign in; SessionID gives the request's own.
+	ID string `json:"id"`
+	// UserAgent is the User-Agent header sent at sign-in, cut to 255 characters; the client chose it, so show it as text.
+	UserAgent  string    `json:"user_agent"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	// ExpiresAt is when the session ends without another request; activity is recorded at most once a minute, so it can be up to a minute early.
+	ExpiresAt time.Time `json:"expires_at"`
+}
 
 // Sessions keeps users signed in with a cookie that refers to a row in cluvarc_sessions.
 type Sessions struct {
@@ -90,13 +108,15 @@ func NewSessions(db *database.DB, opts ...SessionOption) *Sessions {
 	return s
 }
 
-// state is the request's session: the current row and the cookie changes to send with the response.
+// state is the request's session: the current row, its user, and the cookie changes to send with the response.
 type state struct {
-	s       *Sessions
-	current string
-	set     string
-	maxAge  int
-	clear   bool
+	s         *Sessions
+	current   string
+	user      string
+	userAgent string
+	set       string
+	maxAge    int
+	clear     bool
 	// The flash message the request brought, whether it had a flash cookie and TakeFlash removed it, and the message to send.
 	flashIn  string
 	hasFlash bool
@@ -111,14 +131,14 @@ type stateKey struct{}
 func (s *Sessions) Middleware(next web.Handler) web.Handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx := r.Context()
-		st := &state{s: s}
+		st := &state{s: s, userAgent: r.UserAgent()}
 		if c, err := r.Cookie(s.cookie); err == nil {
 			row, ok, err := s.load(ctx, c.Value)
 			if err != nil {
 				return err
 			}
 			if ok {
-				st.current = row.ID
+				st.current, st.user = row.ID, row.UserID
 				if _, known := UserFrom(ctx); !known {
 					ctx = WithUser(ctx, User{ID: row.UserID, Roles: strings.Fields(row.Roles)})
 				}
@@ -152,8 +172,7 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 		return row, false, fmt.Errorf("auth: load session: %w", err)
 	}
 	now := time.Now().UnixMilli()
-	if row.ExpiresAt != 0 && now >= row.ExpiresAt ||
-		row.ExpiresAt == 0 && (now-row.LastSeenAt >= s.idle.Milliseconds() || now-row.CreatedAt >= s.lifetime.Milliseconds()) {
+	if now >= s.end(row) {
 		return row, false, nil
 	}
 	if now-row.LastSeenAt >= min(touchInterval, s.idle/10).Milliseconds() {
@@ -162,6 +181,14 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 		}
 	}
 	return row, true, nil
+}
+
+// end returns when row's session ends, in Unix milliseconds: when Remember's time runs out, or else after IdleTimeout without requests or Lifetime after sign-in, whichever comes first.
+func (s *Sessions) end(row sessionRow) int64 {
+	if row.ExpiresAt != 0 {
+		return row.ExpiresAt
+	}
+	return min(row.LastSeenAt+s.idle.Milliseconds(), row.CreatedAt+s.lifetime.Milliseconds())
 }
 
 // Login signs userID in with a new session that carries roles, and ends the request's current one, so a session ID planted before sign-in is useless.
@@ -182,7 +209,7 @@ func (s *Sessions) Login(ctx context.Context, userID string, roles ...string) er
 	}
 	value := rand.Text()
 	now := time.Now().UnixMilli()
-	row := sessionRow{ID: digest(value), UserID: userID, Roles: joined, CreatedAt: now, LastSeenAt: now}
+	row := sessionRow{ID: digest(value), UserID: userID, Roles: joined, UserAgent: cleanUserAgent(st.userAgent), CreatedAt: now, LastSeenAt: now}
 	err = s.db.Transaction(ctx, func(ctx context.Context) error {
 		if err := sessionRows.Insert(ctx, s.db, &row); err != nil {
 			return err
@@ -196,8 +223,22 @@ func (s *Sessions) Login(ctx context.Context, userID string, roles ...string) er
 	if err != nil {
 		return fmt.Errorf("auth: login: %w", err)
 	}
-	st.current, st.set, st.maxAge, st.clear = row.ID, value, 0, false
+	st.current, st.user, st.set, st.maxAge, st.clear = row.ID, userID, value, 0, false
 	return nil
+}
+
+// cleanUserAgent fits a User-Agent header into the user_agent column: valid UTF-8 without control characters, at most maxUserAgent characters.
+func cleanUserAgent(ua string) string {
+	ua = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(ua, "\uFFFD"))
+	if utf8.RuneCountInString(ua) > maxUserAgent {
+		ua = string([]rune(ua)[:maxUserAgent])
+	}
+	return ua
 }
 
 // Remember keeps the session that Login started in this request for RememberFor, however long the user is away, with a cookie that outlives the browser, such as when the user ticks "remember me".
@@ -229,7 +270,62 @@ func (s *Sessions) Logout(ctx context.Context) error {
 			return fmt.Errorf("auth: logout: %w", err)
 		}
 	}
-	st.current, st.set, st.clear = "", "", true
+	st.current, st.user, st.set, st.clear = "", "", "", true
+	return nil
+}
+
+// SessionID returns the ID of the request's session, as Session.ID gives it; after Login, it is the new session's.
+// It reports false when the request has no live session cookie.
+func SessionID(ctx context.Context) (string, bool) {
+	st, ok := ctx.Value(stateKey{}).(*state)
+	if !ok || st.current == "" {
+		return "", false
+	}
+	return st.current, true
+}
+
+// List returns the user's sessions that have not ended, most recently active first.
+func (s *Sessions) List(ctx context.Context, userID string) ([]Session, error) {
+	rows, err := sessionRows.Query(s.db).Where("user_id", userID).OrderBy("last_seen_at", database.Desc).All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("auth: list sessions: %w", err)
+	}
+	now := time.Now().UnixMilli()
+	sessions := make([]Session, 0, len(rows))
+	for _, r := range rows {
+		if end := s.end(r); now < end {
+			sessions = append(sessions, Session{ID: r.ID, UserAgent: r.UserAgent, CreatedAt: fromMilli(r.CreatedAt), LastSeenAt: fromMilli(r.LastSeenAt), ExpiresAt: fromMilli(end)})
+		}
+	}
+	return sessions, nil
+}
+
+// Revoke ends one of the user's sessions, such as a device picked from List; the error wraps sql.ErrNoRows when the user has no such session.
+// It leaves the cookie alone, so end the request's own session with Logout instead.
+func (s *Sessions) Revoke(ctx context.Context, userID, id string) error {
+	n, err := sessionRows.Query(s.db).Where("id", id).Where("user_id", userID).Delete(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: revoke session: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("auth: revoke session: %w", sql.ErrNoRows)
+	}
+	return nil
+}
+
+// RevokeOthers ends the user's other sessions and keeps the request's own, such as after a password change; API tokens stay.
+// Without a session in the request it returns ErrUnauthenticated.
+func (s *Sessions) RevokeOthers(ctx context.Context) error {
+	st, err := s.state(ctx)
+	if err != nil {
+		return err
+	}
+	if st.current == "" {
+		return ErrUnauthenticated
+	}
+	if _, err := sessionRows.Query(s.db).Where("user_id", st.user).WhereOp("id", database.Ne, st.current).Delete(ctx); err != nil {
+		return fmt.Errorf("auth: revoke other sessions: %w", err)
+	}
 	return nil
 }
 
@@ -278,7 +374,7 @@ func (s *Sessions) Prune(ctx context.Context) error {
 func (s *Sessions) state(ctx context.Context) (*state, error) {
 	st, ok := ctx.Value(stateKey{}).(*state)
 	if !ok || st.s != s {
-		return nil, errors.New("auth: Login, Logout and flash messages need a request that went through this Sessions' Middleware")
+		return nil, errors.New("auth: Login, Logout, RevokeOthers and flash messages need a request that went through this Sessions' Middleware")
 	}
 	return st, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,26 @@ func run(t *testing.T, fn func(t *testing.T, a app), opts ...auth.SessionOption)
 			return nil
 		})
 		r.Get("/public", func(w http.ResponseWriter, _ *http.Request) error { return nil })
+		r.Get("/session-id", func(w http.ResponseWriter, r *http.Request) error {
+			id, _ := auth.SessionID(r.Context())
+			_, err := io.WriteString(w, id)
+			return err
+		})
+		r.Post("/login-session-id", func(w http.ResponseWriter, r *http.Request) error {
+			if err := a.sessions.Login(r.Context(), "5"); err != nil {
+				return err
+			}
+			id, _ := auth.SessionID(r.Context())
+			_, err := io.WriteString(w, id)
+			return err
+		})
+		r.Post("/revoke-others", func(w http.ResponseWriter, r *http.Request) error {
+			if err := a.sessions.RevokeOthers(r.Context()); err != nil {
+				return err
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		})
 		r.Post("/remember", func(w http.ResponseWriter, r *http.Request) error { return a.sessions.Remember(r.Context()) })
 		r.Post("/login-stream", func(w http.ResponseWriter, r *http.Request) error {
 			if err := a.sessions.Login(r.Context(), "9"); err != nil {

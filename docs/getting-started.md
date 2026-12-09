@@ -325,6 +325,19 @@ router.Group("/admin", func(r *web.Router) {
 - `RequireRole` answers 403 to a signed-in user with none of the roles; handlers and policies read them with `auth.UserFrom(ctx)` and `User.HasRole`.
 - When a user's roles change, call `auth.SetRoles(ctx, db, userID, roles...)` in the same transaction. Otherwise their sessions and tokens keep the old roles until they end, and a token without an expiry never does.
 
+A page of the user's signed-in devices lists their sessions:
+
+```go
+u, _ := auth.UserFrom(r.Context())
+devices, err := sessions.List(r.Context(), u.ID) // most recently active first
+current, _ := auth.SessionID(r.Context())        // the device making this request
+```
+
+- `sessions.Revoke(ctx, u.ID, id)` signs one device out, and `sessions.RevokeOthers(ctx)` every device but this one, such as after a password change. `auth.RevokeUser` ends every session and API token, such as when the account is deleted.
+- Keep these routes behind `auth.SessionRequired`, so a leaked API token cannot sign the user out.
+- `Session.ID` is a digest of the cookie value: the page may show it and send it back to `Revoke`, but it cannot be used to sign in.
+- `UserAgent` is the header the browser sent at sign-in, cut to 255 characters; show it as text.
+
 Forms need no CSRF token. The router uses Go's `http.CrossOriginProtection`:
 
 - A request other than GET, HEAD and OPTIONS gets 403 when the browser's `Sec-Fetch-Site` header says it comes from another site or origin, including a sibling subdomain or another port on the same host.

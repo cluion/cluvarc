@@ -1,0 +1,1 @@
+ALTER TABLE cluvarc_sessions ADD COLUMN user_agent VARCHAR(255) NOT NULL DEFAULT '';

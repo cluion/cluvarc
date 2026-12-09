@@ -77,7 +77,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 ## Authentication
 
 - `auth.Throttle` counts sign-in attempts per account, so anyone who knows an account's email can keep its owner out by guessing wrong until the window ends.
-- Sessions do not record the IP address or user agent, and a remembered session does not tell how long ago its user entered the password; ask for it again before changes such as a new email address.
+- Sessions record the user agent at sign-in but not the IP address, and a remembered session does not tell how long ago its user entered the password; ask for it again before changes such as a new email address.
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
 - A flash is one message of at most 1024 bytes; to show a kind, such as an error or a notice, put it in the message.
 - `auth.User` carries the ID and roles only; other details, such as a name for the page header, are for the app to load.
