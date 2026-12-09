@@ -73,6 +73,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
   A load that started before the data changed can cache the old value after the app deleted the key, and callers that ask after the delete while that load runs get the old value too, so give data that changes a short ttl.
 - Fields added with `logging.With` go into the group of a later `WithGroup`.
   Redaction matches field names only; secrets inside struct fields, map values or error text are not redacted.
+- The router logs a failed request's path: at ERROR for 5xx and for errors after the response started, unless the client went away, and at DEBUG for 4xx. A secret in the path, such as a share token, ends up in the log; `logging.Redact("path")` hides it, along with every other field whose name contains "path", such as `file_path`, while `pattern` still names the route.
 
 ## Authentication
 
@@ -81,6 +82,7 @@ Report anything else as described in the [README](../README.md#reporting-problem
 - If a handler returns an error after `Sessions.Login`, the new session cookie is not sent and the previous session has already ended, so the user is signed out.
 - A flash is one message of at most 1024 bytes; to show a kind, such as an error or a notice, put it in the message.
 - `auth.User` carries the ID and roles only; other details, such as a name for the page header, are for the app to load.
+- `cluvarc_sessions` and `cluvarc_tokens` keep the user ID as text of up to 255 characters, so any kind of key fits. On PostgreSQL, comparing it with a `uuid` or integer key fails with `operator does not exist`; cast the app's key, such as `user_id = users.id::text`, which keeps the index on `user_id` usable.
 
 ## Command-line tool
 
