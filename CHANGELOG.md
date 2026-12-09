@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Session management: `Sessions.List` gives each session's user agent and end, `Sessions.Revoke` signs one device out, `Sessions.RevokeOthers` keeps only the request's session, and `auth.SessionID` names the request's own. Sessions record the User-Agent header at sign-in; run the migrations, which add `cluvarc_sessions.user_agent`.
 - `cli.Exit` returns the code of an error with an `ExitCode() int` method, from 1 to 255, instead of 1.
+- Typed handlers and `web.Bind` read JSON body fields from an embedded struct next to path, query or header fields, so `POST /notes` and `PUT /notes/{id}` can share one struct; mistakes in those fields' JSON, such as an embedded type with its own `UnmarshalJSON`, fail at registration.
 
 ### Changed
 

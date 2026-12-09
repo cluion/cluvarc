@@ -208,6 +208,50 @@ type Meta struct {
 	Note string `json:"note"`
 }
 
+// noteFields are the body fields that creating and updating a note share; its Validate method runs for both.
+type noteFields struct {
+	Title string `json:"title"`
+	Meta
+}
+
+func (f noteFields) Validate() error {
+	return validation.Check(validation.Field("title", f.Title, validation.Required))
+}
+
+type updateNote struct {
+	ID int64 `path:"id"`
+	noteFields
+}
+
+func TestTypedBindsEmbeddedBodyFields(t *testing.T) {
+	h := typedRouter(t, func(r *web.Router) {
+		web.Post(r, "/notes", echo[noteFields])
+		web.Put(r, "/notes/{id}", echo[updateNote])
+		web.Put(r, "/meta/{id}", echo[mixedEmbedded])
+		web.Put(r, "/meta-pointer/{id}", echo[struct {
+			*Meta
+			ID int64 `path:"id"`
+		}])
+	})
+	for _, tt := range []struct {
+		method, target, body string
+		wantStatus           int
+		want                 string
+	}{
+		{"POST", "/notes", `{"title":"a","note":"b"}`, 200, `{"title":"a","note":"b"}`},
+		{"PUT", "/notes/7", `{"title":"a","note":"b"}`, 200, `{"ID":7,"title":"a","note":"b"}`},
+		{"PUT", "/meta/7", `{"note":"b"}`, 200, `{"note":"b","ID":7}`},
+		{"PUT", "/meta-pointer/7", `{"note":"b"}`, 200, `{"note":"b","ID":7}`},
+		{"PUT", "/notes/7", `{"title":"a","ID":2}`, 400, `unknown field \"ID\"`},
+		{"PUT", "/notes/7", `{"title":" "}`, 422, "title"},
+	} {
+		rec := request(h, tt.method, tt.target, tt.body)
+		if rec.Code != tt.wantStatus || !strings.Contains(rec.Body.String(), tt.want) {
+			t.Errorf("%s %s %s = %d %s; want %d with %s", tt.method, tt.target, tt.body, rec.Code, rec.Body, tt.wantStatus, tt.want)
+		}
+	}
+}
+
 func TestTypedRegistrationErrors(t *testing.T) {
 	type out struct{}
 	tests := []struct {
@@ -249,7 +293,18 @@ func TestTypedRegistrationErrors(t *testing.T) {
 			}])
 		}, "field q: tagged fields must be exported"},
 		{"embedded params", func(r *web.Router) { web.Post(r, "/x", echo[withEmbeddedParams]) }, "embedded field base: path, query, header and form tags work only on top-level fields"},
-		{"embedded body with params", func(r *web.Router) { web.Put(r, "/x/{id}", echo[mixedEmbedded]) }, "embedded field Meta: not supported when the input also has path, query or header fields"},
+		{"embedded pointer to an unexported type with params", func(r *web.Router) {
+			web.Put(r, "/x/{id}", echo[struct {
+				*noteFields
+				ID int64 `path:"id"`
+			}])
+		}, "embedded field noteFields: an unexported type must be a struct embedded by value"},
+		{"embedded type that unmarshals itself with params", func(r *web.Router) {
+			web.Put(r, "/x/{id}", echo[struct {
+				time.Time
+				ID int64 `path:"id"`
+			}])
+		}, "must not implement marshal or unmarshal methods"},
 		{"form with JSON body field", func(r *web.Router) {
 			web.Post(r, "/x", echo[struct {
 				Title string `form:"title"`

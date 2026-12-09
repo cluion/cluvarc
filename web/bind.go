@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -115,15 +116,49 @@ func newBinder(t reflect.Type, method, path string) (*binder, error) {
 	if len(b.params) > 0 {
 		fields := make([]reflect.StructField, len(bodyFields))
 		for i, f := range bodyFields {
-			if f.Anonymous {
-				return nil, fmt.Errorf("embedded field %s: not supported when the input also has path, query or header fields", f.Name)
-			}
 			fields[i] = reflect.StructField{Name: f.Name, Type: f.Type, Tag: f.Tag}
+			if f.Anonymous {
+				if !f.IsExported() && f.Type.Kind() != reflect.Struct {
+					return nil, fmt.Errorf("embedded field %s: an unexported type must be a struct embedded by value when the input also has path, query or header fields", f.Name)
+				}
+				fields[i].Name, fields[i].Tag = standIn(t, f)
+			}
 			b.bodyIdx = append(b.bodyIdx, f.Index[0])
 		}
 		b.bodyType = reflect.StructOf(fields)
+		// An empty object reports the JSON mistakes of the body fields now rather than on the first request, such as an embedded type with its own UnmarshalJSON.
+		if err := json.Unmarshal([]byte("{}"), reflect.New(b.bodyType).Interface()); err != nil {
+			return nil, fmt.Errorf("body fields: %w", err)
+		}
 	}
 	return b, nil
+}
+
+// standIn names the field of bodyType that stands in for the embedded field f, since StructOf cannot embed every type, such as an unexported one or one with methods.
+// Its embed option makes JSON read it as it reads the embedded field; one with a JSON name is an ordinary member either way.
+func standIn(t reflect.Type, f reflect.StructField) (string, reflect.StructTag) {
+	name := "Embedded" + f.Name
+	for _, taken := t.FieldByName(name); taken; _, taken = t.FieldByName(name) {
+		name += "_"
+	}
+	tag, _ := f.Tag.Lookup("json")
+	if tag != "" && !strings.HasPrefix(tag, ",") {
+		return name, f.Tag
+	}
+	return name, reflect.StructTag("json:" + strconv.Quote(",embed"+tag))
+}
+
+// copyBody sets dst, a body field of In, to src; reflect cannot set an embedded field of an unexported type as a whole, so it copies the fields that JSON can fill instead.
+func copyBody(dst, src reflect.Value) {
+	if dst.CanSet() {
+		dst.Set(src)
+		return
+	}
+	for i := range dst.NumField() {
+		if f := dst.Type().Field(i); f.IsExported() || f.Anonymous && f.Type.Kind() == reflect.Struct {
+			copyBody(dst.Field(i), src.Field(i))
+		}
+	}
 }
 
 func paramTag(f reflect.StructField) (source, string, error) {
@@ -342,7 +377,7 @@ func (b *binder) decode(w http.ResponseWriter, r *http.Request, in reflect.Value
 	}
 	target.Set(ptr.Elem().Elem())
 	for i, idx := range b.bodyIdx {
-		in.Field(idx).Set(target.Field(i))
+		copyBody(in.Field(idx), target.Field(i))
 	}
 	return nil
 }

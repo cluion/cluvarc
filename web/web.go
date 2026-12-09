@@ -15,7 +15,7 @@
 // As browsers send them, an empty value leaves a field that is not a string at its zero value, and a bool field takes on as true.
 // If In or *In has a Validate() error method, it runs after binding, and returning validation.Errors from it gets 422 with the field errors.
 // Path, query, header and form tags work only on fields of In itself, not of a struct it embeds.
-// An embedded struct may hold JSON body fields, unless In also has path, query or header fields; then the body fields must be named fields of In.
+// An embedded struct may hold JSON body fields, so POST /notes and PUT /notes/{id} can share them; next to path, query or header fields, an unexported embedded type must be a struct embedded by value.
 // Router.Handler reports a typed route with such an In, so the app does not start; Bind returns the error on every request, which answers 500.
 // Out is written as JSON with 200, or with the status that Status sets; with 204, Out must be struct{}.
 // If Out or *Out has a SetHeader(http.Header) method, it runs before the status is written, so Out can set headers such as Location or ETag.
