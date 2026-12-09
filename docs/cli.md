@@ -124,16 +124,18 @@ commands := []cli.Command{
 	cli.Serve(a),
 	cli.Migrate(migrator),
 	cli.Routes(router),
-	cli.App("queue work", "run queued jobs only", workerApp),
+	cli.App("queue work", "run queued jobs only until interrupted", workerApp),
 	cli.Queue(db),
-	cli.App("schedule run", "run scheduled tasks only", scheduleApp),
+	cli.App("schedule run", "run scheduled tasks only until interrupted", scheduleApp),
 	cli.Schedule(tasks),
 }
 ```
 
 `cli.App` runs an App that registers only some modules, so one binary can serve HTTP, run the worker or run the scheduler on different machines.
+Its text is the command's line in help as written, so say how the process ends, such as "until interrupted".
 Build those Apps with the same options as the main one, so settings such as the shutdown timeout apply to every process.
-A command of your own is a `cli.Command` with a name, its usage and a `Run` function; returning an error that wraps `cli.ErrUsage` exits with 2.
+A command of your own is a `cli.Command` with a name, its usage and a `Run` function; returning an error that wraps `cli.ErrUsage` exits with 2, and one with an `ExitCode() int` method exits with that code, from 1 to 255.
+A binary without `serve`, such as a command line tool, lists its commands when run without arguments.
 `cluvarc` forwards it like the commands above.
 
 ## Common errors

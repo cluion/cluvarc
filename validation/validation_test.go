@@ -8,6 +8,9 @@ import (
 	"go.cluion.com/cluvarc/validation"
 )
 
+// status is a string type of the app's own.
+type status string
+
 type signup struct {
 	Name  string
 	Email string
@@ -61,6 +64,9 @@ func TestRules(t *testing.T) {
 		{"max number", validation.Max(1.5)(2), "must be at most 1.5"},
 		{"one of shows an empty value", validation.OneOf("", "admin")("x"), `must be one of: "", admin`},
 		{"required zero int", validation.Required(0), "is required"},
+		{"required blank string", validation.Required(" \t\u3000"), "is required"},
+		{"required blank string type", validation.Required(status(" ")), "is required"},
+		{"required text with spaces", validation.Required(" a "), ""},
 		{"email accepts empty", validation.Email(""), ""},
 		{"email rejects missing domain", validation.Email("ada"), "must be a valid email address"},
 	}

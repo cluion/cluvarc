@@ -62,7 +62,7 @@ workerApp := cluvarc.New(opts...)
 if err := workerApp.Register(db, worker); err != nil {
 	return nil, err
 }
-commands = append(commands, cli.App("queue work", "run queued jobs only", workerApp), cli.Queue(db))
+commands = append(commands, cli.App("queue work", "run queued jobs only until interrupted", workerApp), cli.Queue(db))
 ```
 
 When no job is ready, the worker looks again after its poll interval, 1 second by default; `queue.PollInterval` changes it.

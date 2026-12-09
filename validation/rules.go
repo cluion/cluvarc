@@ -5,14 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 )
 
-// Required rejects the zero value, such as an empty string or 0.
+// Required rejects the zero value, such as 0, and a string that is empty or only spaces, such as "   ".
 func Required[T comparable](v T) error {
 	var zero T
 	if v == zero {
+		return errors.New("is required")
+	}
+	// reflect also catches string types of the app's own, such as type Status string.
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.String && strings.TrimSpace(rv.String()) == "" {
 		return errors.New("is required")
 	}
 	return nil

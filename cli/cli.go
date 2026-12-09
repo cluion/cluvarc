@@ -41,11 +41,14 @@ type Usage struct {
 }
 
 // Run runs the command that args select, writing its results to out.
-// With no arguments it runs "serve"; "help" lists the commands.
+// With no arguments it runs "serve", or lists the commands as "help" does when there is no "serve", such as in a command line tool.
 // The longest matching command name wins, so "queue work" is chosen over "queue".
 func Run(ctx context.Context, args []string, out io.Writer, cmds ...Command) error {
 	if len(args) == 0 {
-		args = []string{"serve"}
+		args = []string{"help"}
+		if slices.ContainsFunc(cmds, func(c Command) bool { return c.Name == "serve" }) {
+			args = []string{"serve"}
+		}
 	}
 	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		return help(out, cmds)
@@ -71,6 +74,7 @@ func Run(ctx context.Context, args []string, out io.Writer, cmds ...Command) err
 }
 
 // Exit reports err and returns the exit code for os.Exit: 0 without an error, 2 for usage errors, which are printed as they are, and 1 for others.
+// An error with an ExitCode method that returns 1 to 255, such as one of the app's own or an *exec.ExitError, gives that code instead of 1.
 // An error from the App that Serve or App ran is logged, next to the App's own records.
 // Any other error, such as from migrate, a queue command or a command of the app's own, is printed as "program: error", as a command line tool does.
 func Exit(log *slog.Logger, err error) int {
@@ -86,7 +90,17 @@ func Exit(log *slog.Logger, err error) int {
 	default:
 		fmt.Fprintf(os.Stderr, "%s: %v\n", program(), err)
 	}
+	// A code outside 1 to 255, such as the -1 of a process killed by a signal, would not reach the shell as it is.
+	if c, ok := errors.AsType[exitCoder](err); ok && c.ExitCode() >= 1 && c.ExitCode() <= 255 {
+		return c.ExitCode()
+	}
 	return 1
+}
+
+// exitCoder is an error that chooses the exit code.
+type exitCoder interface {
+	error
+	ExitCode() int
 }
 
 // runError marks an error from the App that Serve or App ran, which Exit logs.

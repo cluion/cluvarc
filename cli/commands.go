@@ -35,13 +35,13 @@ func Serve(app cluvarc.Runner) Command {
 	}
 }
 
-// App is a command that runs app until the context is canceled, as Serve does under another name.
+// App is a command that runs app, as Serve does under another name; text is its line in help, so say how it ends.
 // Use it for a process that does part of the work, with an App that registers only some modules:
-// App("queue work", "run queued jobs", workerApp), where workerApp is built with the same options as the main App.
+// App("queue work", "run queued jobs until interrupted", workerApp), where workerApp is built with the same options as the main App.
 func App(name, text string, app cluvarc.Runner) Command {
 	return Command{
 		Name:  name,
-		Usage: []Usage{{Text: text + " until interrupted"}},
+		Usage: []Usage{{Text: text}},
 		Run: func(ctx context.Context, args []string, _ io.Writer) error {
 			if len(args) > 0 {
 				return fmt.Errorf("%w: %s takes no arguments", ErrUsage, name)

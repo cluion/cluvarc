@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -78,8 +80,9 @@ func TestRunHelpAndUsageErrors(t *testing.T) {
 	if !errors.Is(err, cli.ErrUsage) || !strings.Contains(err.Error(), `unknown command "route"`) {
 		t.Errorf("partial name = %v, want an unknown command usage error", err)
 	}
-	if err := cli.Run(t.Context(), nil, io.Discard, cmds...); !errors.Is(err, cli.ErrUsage) {
-		t.Errorf("no arguments without serve = %v, want a usage error", err)
+	out.Reset()
+	if err := cli.Run(t.Context(), nil, &out, cmds...); err != nil || !strings.Contains(out.String(), "route list [x]") {
+		t.Errorf("no arguments without serve = %v with %q, want the help", err, out.String())
 	}
 	err = cli.Run(t.Context(), []string{"fussy"}, io.Discard, cmds...)
 	if !errors.Is(err, cli.ErrUsage) || !strings.Contains(err.Error(), "fussy <name>") {
@@ -92,11 +95,18 @@ type failing struct{ err error }
 
 func (f failing) Run(context.Context) error { return f.err }
 
+// codeError is an error that chooses the exit code.
+type codeError int
+
+func (e codeError) Error() string { return "code " + strconv.Itoa(int(e)) }
+func (e codeError) ExitCode() int { return int(e) }
+
 func TestExit(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	served := cli.Run(t.Context(), nil, io.Discard, cli.Serve(failing{errors.New("database is down")}))
 	worked := cli.Run(t.Context(), []string{"queue", "work"}, io.Discard, cli.App("queue work", "run jobs", failing{errors.New("worker stopped")}))
+	coded := cli.Run(t.Context(), []string{"queue", "work"}, io.Discard, cli.App("queue work", "run jobs", failing{codeError(5)}))
 	for _, tt := range []struct {
 		err  error
 		want int
@@ -106,6 +116,11 @@ func TestExit(t *testing.T) {
 		{served, 1},
 		{worked, 1},
 		{errors.New("no job 999"), 1},
+		{fmt.Errorf("check failed: %w", codeError(4)), 4},
+		{coded, 5},
+		{codeError(0), 1},
+		{codeError(-1), 1},
+		{codeError(256), 1},
 	} {
 		if got := cli.Exit(log, tt.err); got != tt.want {
 			t.Errorf("Exit(%v) = %d, want %d", tt.err, got, tt.want)

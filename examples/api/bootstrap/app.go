@@ -148,9 +148,9 @@ func New(cfg Config, db *database.DB, log *slog.Logger) (*App, error) {
 	commands := []cli.Command{
 		cli.Migrate(migrator),
 		cli.Routes(router),
-		cli.App("queue work", "run queued jobs only", workerApp),
+		cli.App("queue work", "run queued jobs only until interrupted", workerApp),
 		cli.Queue(db),
-		cli.App("schedule run", "run scheduled tasks only", scheduleApp),
+		cli.App("schedule run", "run scheduled tasks only until interrupted", scheduleApp),
 		cli.Schedule(tasks),
 	}
 	h, err := router.Handler()

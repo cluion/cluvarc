@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Session management: `Sessions.List` gives each session's user agent and end, `Sessions.Revoke` signs one device out, `Sessions.RevokeOthers` keeps only the request's session, and `auth.SessionID` names the request's own. Sessions record the User-Agent header at sign-in; run the migrations, which add `cluvarc_sessions.user_agent`.
+- `cli.Exit` returns the code of an error with an `ExitCode() int` method, from 1 to 255, instead of 1.
+
+### Changed
+
+- `validation.Required` also rejects a string that is only spaces, such as `"   "`.
+- `cli.App` no longer adds "until interrupted" to its help text; write how the process ends in the text.
+- `cli.Run` without arguments lists the commands when there is no `serve` command, instead of failing with `unknown command "serve"`.
 
 ## [0.1.0] - 2026-12-07
 
