@@ -1,6 +1,6 @@
 # Known limitations
 
-Cluvarc v0.2.0 is a public preview.
+Cluvarc v0.3.0 is a public preview.
 These are the limits we know of; most have a workaround, given here.
 Report anything else as described in the [README](../README.md#reporting-problems).
 

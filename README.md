@@ -4,7 +4,7 @@ Cluvarc is a modular application framework for Go.
 An application is a set of modules with explicit wiring: you can read in one file what runs, in what order, and what each module depends on.
 It builds on the standard library (`net/http`, `database/sql`, `log/slog`) and stays out of the way of plain Go code.
 
-**Status: v0.2.0 public preview.** The API may still change before v1.0.0; changes are listed in the [changelog](CHANGELOG.md).
+**Status: v0.3.0 public preview.** The API may still change before v1.0.0; changes are listed in the [changelog](CHANGELOG.md).
 
 ## Requirements
 

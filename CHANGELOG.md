@@ -3,7 +3,7 @@
 All notable changes are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/); before v1.0.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-10
 
 ### Added
 
@@ -55,5 +55,6 @@ The first public preview.
 - Examples: an API with accounts, sessions, tokens, policies, events, a queue and a scheduler, and a modular app with module contracts.
 - Documentation: getting started, background work, the command reference, known limitations and benchmarks.
 
+[0.3.0]: https://github.com/cluion/cluvarc/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cluion/cluvarc/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cluion/cluvarc/releases/tag/v0.1.0
