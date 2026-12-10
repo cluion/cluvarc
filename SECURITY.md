@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Cluvarc is in public preview. Security fixes go into the latest v0.1.x release only.
+Cluvarc is in public preview. Security fixes go into the latest v0.2.x release only.
 
 ## Reporting a vulnerability
 
