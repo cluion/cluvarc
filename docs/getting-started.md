@@ -296,6 +296,7 @@ router.Post("/login", func(w http.ResponseWriter, r *http.Request) error {
 - `ReturnTo` takes only paths on this site, so a crafted sign-in link cannot send the user to another site afterwards.
 - Keep API routes behind `auth.Required`: a script's `fetch` follows a redirect and gets the sign-in page instead of a 401.
 - A session ends after 2 hours without requests or 24 hours after sign-in, and its cookie when the browser closes. `Remember` keeps it for 30 days instead, set with `auth.RememberFor`, however long the user is away and across browser restarts.
+- `auth.IdleTimeout` and `auth.Lifetime` change the first two. To change all three while the app runs, such as from an admin page, call `sessions.SetDurations`: sessions without `Remember` follow the new values from their next request, so a shorter one signs out the users already past it.
 
 A message for the page after a redirect, such as "Note saved.", is a flash message:
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -63,27 +64,37 @@ type Session struct {
 
 // Sessions keeps users signed in with a cookie that refers to a row in cluvarc_sessions.
 type Sessions struct {
-	db       *database.DB
-	idle     time.Duration
-	lifetime time.Duration
-	remember time.Duration
-	cookie   string
-	flash    string
-	secure   bool
+	db *database.DB
+	// durations is replaced whole by SetDurations, so a request reads one consistent set.
+	durations atomic.Pointer[durations]
+	options   durations // set by the options, before NewSessions stores it
+	cookie    string
+	flash     string
+	secure    bool
+}
+
+// durations are how long sessions last: IdleTimeout, Lifetime and RememberFor.
+type durations struct{ idle, lifetime, remember time.Duration }
+
+func (d durations) check() error {
+	if d.idle <= 0 || d.lifetime <= 0 || d.remember <= 0 {
+		return fmt.Errorf("auth: session durations must be positive, got idle %s, lifetime %s and remember %s", d.idle, d.lifetime, d.remember)
+	}
+	return nil
 }
 
 // SessionOption configures Sessions.
 type SessionOption func(*Sessions)
 
 // IdleTimeout ends a session after this long without requests, DefaultIdleTimeout by default.
-func IdleTimeout(d time.Duration) SessionOption { return func(s *Sessions) { s.idle = d } }
+func IdleTimeout(d time.Duration) SessionOption { return func(s *Sessions) { s.options.idle = d } }
 
 // Lifetime ends a session this long after sign-in however active it is, DefaultLifetime by default.
-func Lifetime(d time.Duration) SessionOption { return func(s *Sessions) { s.lifetime = d } }
+func Lifetime(d time.Duration) SessionOption { return func(s *Sessions) { s.options.lifetime = d } }
 
 // RememberFor sets how long a session that Remember keeps lasts from sign-in, DefaultRememberFor by default.
 // Browsers keep a cookie for at most 400 days.
-func RememberFor(d time.Duration) SessionOption { return func(s *Sessions) { s.remember = d } }
+func RememberFor(d time.Duration) SessionOption { return func(s *Sessions) { s.options.remember = d } }
 
 // InsecureCookie lets the cookies travel over plain HTTP, for local development and tests only.
 // The cookies are then named "session" and "flash" instead of "__Host-session" and "__Host-flash", since that prefix requires Secure.
@@ -98,14 +109,30 @@ func NewSessions(db *database.DB, opts ...SessionOption) *Sessions {
 	if db == nil {
 		panic("auth: NewSessions requires a database")
 	}
-	s := &Sessions{db: db, idle: DefaultIdleTimeout, lifetime: DefaultLifetime, remember: DefaultRememberFor, cookie: "__Host-session", flash: "__Host-flash", secure: true}
+	s := &Sessions{db: db, options: durations{DefaultIdleTimeout, DefaultLifetime, DefaultRememberFor}, cookie: "__Host-session", flash: "__Host-flash", secure: true}
 	for _, opt := range opts {
 		opt(s)
 	}
-	if s.idle <= 0 || s.lifetime <= 0 || s.remember <= 0 {
-		panic(fmt.Sprintf("auth: session durations must be positive, got idle %s, lifetime %s and remember %s", s.idle, s.lifetime, s.remember))
+	if err := s.options.check(); err != nil {
+		panic(err.Error())
 	}
+	d := s.options
+	s.durations.Store(&d)
 	return s
+}
+
+// SetDurations replaces the durations that IdleTimeout, Lifetime and RememberFor set, while the app runs, such as after an administrator changes them.
+// It returns an error and changes nothing if one is not positive.
+// Sessions that the idle timeout and lifetime end follow the new values from their next request, so a shorter one signs out the users already past it,
+// and a longer one lets back in a session that ended under the old values, unless a request already removed its cookie or Prune deleted it.
+// A session that Remember kept still ends when it was set to; the new RememberFor applies to the sessions remembered from now on.
+func (s *Sessions) SetDurations(idle, lifetime, remember time.Duration) error {
+	d := durations{idle, lifetime, remember}
+	if err := d.check(); err != nil {
+		return err
+	}
+	s.durations.Store(&d)
+	return nil
 }
 
 // state is the request's session: the current row, its user, and the cookie changes to send with the response.
@@ -175,7 +202,7 @@ func (s *Sessions) load(ctx context.Context, value string) (sessionRow, bool, er
 	if now >= s.end(row) {
 		return row, false, nil
 	}
-	if now-row.LastSeenAt >= min(touchInterval, s.idle/10).Milliseconds() {
+	if now-row.LastSeenAt >= min(touchInterval, s.durations.Load().idle/10).Milliseconds() {
 		if _, err := sessionRows.Query(s.db).Where("id", row.ID).Update(ctx, map[string]any{"last_seen_at": now}); err != nil {
 			return row, false, fmt.Errorf("auth: touch session: %w", err)
 		}
@@ -188,7 +215,8 @@ func (s *Sessions) end(row sessionRow) int64 {
 	if row.ExpiresAt != 0 {
 		return row.ExpiresAt
 	}
-	return min(row.LastSeenAt+s.idle.Milliseconds(), row.CreatedAt+s.lifetime.Milliseconds())
+	d := s.durations.Load()
+	return min(row.LastSeenAt+d.idle.Milliseconds(), row.CreatedAt+d.lifetime.Milliseconds())
 }
 
 // Login signs userID in with a new session that carries roles, and ends the request's current one, so a session ID planted before sign-in is useless.
@@ -251,11 +279,12 @@ func (s *Sessions) Remember(ctx context.Context) error {
 	if st.set == "" {
 		return errors.New("auth: Remember needs a session that Login started in this request")
 	}
-	expires := time.Now().Add(s.remember).UnixMilli()
+	remember := s.durations.Load().remember
+	expires := time.Now().Add(remember).UnixMilli()
 	if _, err := sessionRows.Query(s.db).Where("id", st.current).Update(ctx, map[string]any{"expires_at": expires}); err != nil {
 		return fmt.Errorf("auth: remember session: %w", err)
 	}
-	st.maxAge = int(s.remember / time.Second)
+	st.maxAge = int(remember / time.Second)
 	return nil
 }
 
@@ -358,10 +387,11 @@ func (s *Sessions) TakeFlash(ctx context.Context) (string, error) {
 // Prune deletes expired sessions; schedule it, such as daily.
 func (s *Sessions) Prune(ctx context.Context) error {
 	now := time.Now().UnixMilli()
+	d := s.durations.Load()
 	rows := sessionRows.Query(s.db)
 	for _, q := range []database.Query[sessionRow]{
-		rows.Where("expires_at", 0).WhereOp("last_seen_at", database.Le, now-s.idle.Milliseconds()),
-		rows.Where("expires_at", 0).WhereOp("created_at", database.Le, now-s.lifetime.Milliseconds()),
+		rows.Where("expires_at", 0).WhereOp("last_seen_at", database.Le, now-d.idle.Milliseconds()),
+		rows.Where("expires_at", 0).WhereOp("created_at", database.Le, now-d.lifetime.Milliseconds()),
 		rows.WhereOp("expires_at", database.Gt, 0).WhereOp("expires_at", database.Le, now),
 	} {
 		if _, err := q.Delete(ctx); err != nil {

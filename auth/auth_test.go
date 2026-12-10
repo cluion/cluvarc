@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -620,6 +621,74 @@ func TestAuthorize(t *testing.T) {
 	if rec.Code != 403 {
 		t.Fatalf("ErrForbidden = %d, want 403", rec.Code)
 	}
+}
+
+func TestSetDurations(t *testing.T) {
+	run(t, func(t *testing.T, a app) {
+		active := a.login(t, "1", nil)
+		remembered := a.login(t, "2&remember", nil)
+		hour := time.Hour.Milliseconds()
+		// Both signed in 3 hours ago and were last seen 90 minutes ago, within the idle timeout and the lifetime.
+		now := time.Now().UnixMilli()
+		dbtest.Exec(t, a.db, "UPDATE cluvarc_sessions SET created_at = "+itoa(now-3*hour)+", last_seen_at = "+itoa(now-hour-hour/2))
+
+		// A shorter idle timeout ends the active session at once; the remembered one keeps its end.
+		if err := a.sessions.SetDurations(time.Hour, 24*time.Hour, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if code := first(a.whoAmI(active, "")); code != 401 {
+			t.Errorf("active session past a shorter idle timeout = %d, want 401", code)
+		}
+		if code := first(a.whoAmI(remembered, "")); code != 200 {
+			t.Errorf("remembered session after shorter durations = %d, want 200", code)
+		}
+		if c := a.login(t, "3&remember", nil); c.MaxAge != 3600 {
+			t.Errorf("cookie Max-Age of a session remembered after the change = %d, want 3600", c.MaxAge)
+		}
+
+		// Until Prune deletes it, a longer idle timeout lets the session back in for a client that kept the cookie.
+		if err := a.sessions.SetDurations(2*time.Hour, 24*time.Hour, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if code := first(a.whoAmI(active, "")); code != 200 {
+			t.Errorf("active session after a longer idle timeout = %d, want 200", code)
+		}
+
+		// Prune deletes by the new values too.
+		if err := a.sessions.SetDurations(time.Hour, 2*time.Hour, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if code := first(a.whoAmI(active, "")); code != 401 {
+			t.Errorf("active session past a shorter lifetime = %d, want 401", code)
+		}
+		if err := a.sessions.Prune(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := a.db.QueryRow("SELECT COUNT(*) FROM cluvarc_sessions WHERE user_id = '1'").Scan(&left); err != nil || left != 0 {
+			t.Errorf("sessions of user 1 after Prune = %d, %v; want none", left, err)
+		}
+
+		// A duration that is not positive changes nothing.
+		if err := a.sessions.SetDurations(time.Hour, 0, time.Hour); err == nil || !strings.Contains(err.Error(), "must be positive") {
+			t.Errorf("SetDurations with a zero lifetime = %v, want an error", err)
+		}
+		if code := first(a.whoAmI(remembered, "")); code != 200 {
+			t.Errorf("remembered session after a rejected change = %d, want 200", code)
+		}
+
+		// Requests read the durations while an administrator changes them.
+		var changing sync.WaitGroup
+		changing.Go(func() {
+			for i := range 50 {
+				a.sessions.SetDurations(time.Duration(i+1)*time.Hour, 24*time.Hour, time.Hour)
+			}
+		})
+		for range 50 {
+			a.whoAmI(remembered, "")
+		}
+		changing.Wait()
+	}, auth.IdleTimeout(2*time.Hour), auth.Lifetime(24*time.Hour))
 }
 
 func TestNewSessionsRejectsBadDurations(t *testing.T) {
