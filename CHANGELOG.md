@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `Scheduler.RunNow` runs a task once, now, and `cli.Schedule`, now named `schedule`, adds `schedule now <task>`, which does it from the command line; `schedule list` works as before. With `Shared`, it fails while another process runs the task, and the other processes skip the task's times while it runs.
 - `Sessions.SetDurations` changes the idle timeout, lifetime and remember duration while the app runs. Sessions without `Remember` follow the new values from their next request, so a shorter one signs out the users already past it; remembered sessions keep their end.
 
+### Changed
+
+- The module path is now `github.com/cluion/cluvarc`, where the code is published, since `go.cluion.com/cluvarc` could not be downloaded. Replace the old path in imports, `go.mod` and `go install` commands.
+
 ## [0.2.0] - 2026-12-10
 
 Run the migrations after upgrading: sessions now read and write `cluvarc_sessions.user_agent`, so until it exists, signing in and every request with a session cookie fail with 500.

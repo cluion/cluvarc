@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/logging"
+	"github.com/cluion/cluvarc/logging"
 )
 
 // credentials is a LogValuer whose resolved group holds a secret.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/web"
 )
 
 // Defaults for NewThrottle.

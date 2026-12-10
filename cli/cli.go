@@ -16,7 +16,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // ErrUsage reports a command line that selects no command or gives a command the wrong arguments.

@@ -6,7 +6,7 @@ Every command is described in [cli.md](cli.md).
 ## Install the tool
 
 ```sh
-go install go.cluion.com/cluvarc/cmd/cluvarc@latest
+go install github.com/cluion/cluvarc/cmd/cluvarc@latest
 ```
 
 Cluvarc needs Go 1.27 or later.

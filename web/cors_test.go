@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 func TestCORS(t *testing.T) {

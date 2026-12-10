@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 type updateUser struct {

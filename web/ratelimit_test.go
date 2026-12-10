@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 func TestRateLimit(t *testing.T) {

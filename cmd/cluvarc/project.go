@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"go.cluion.com/cluvarc/internal/modcheck"
-	"go.cluion.com/cluvarc/internal/scaffold"
+	"github.com/cluion/cluvarc/internal/modcheck"
+	"github.com/cluion/cluvarc/internal/scaffold"
 )
 
 func runNew(ctx context.Context, args []string, stdout, stderr io.Writer) error {

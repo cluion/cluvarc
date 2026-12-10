@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 type item struct {

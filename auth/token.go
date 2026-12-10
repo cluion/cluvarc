@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/web"
 )
 
 // maxTokenName matches the name column.

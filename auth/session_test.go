@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 // loginFrom signs user in from a browser that sends userAgent.

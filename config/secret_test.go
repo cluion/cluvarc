@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/config"
+	"github.com/cluion/cluvarc/config"
 )
 
 type secretConfig struct {

@@ -24,7 +24,7 @@ import (
 	"github.com/goravel/postgres"
 	postgresfacades "github.com/goravel/postgres/facades"
 
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario"
 )
 
 // User is the ORM model of the scenario's table.

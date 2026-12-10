@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/internal/dbtest"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/web"
 )
 
 // flashApp saves notes with a flash message and shows it on the next page; no session cookie is sent, so the database stays empty.

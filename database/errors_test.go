@@ -7,8 +7,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 type child struct {

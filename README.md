@@ -15,7 +15,7 @@ It builds on the standard library (`net/http`, `database/sql`, `log/slog`) and s
 ## Start a project
 
 ```sh
-go install go.cluion.com/cluvarc/cmd/cluvarc@latest
+go install github.com/cluion/cluvarc/cmd/cluvarc@latest
 cluvarc new shop --module example.com/shop
 cd shop
 cluvarc migrate up
@@ -97,7 +97,7 @@ See the [command reference](docs/cli.md).
 - [Command reference](docs/cli.md)
 - [Known limitations](docs/limitations.md)
 - [Benchmarks](docs/benchmarks.md)
-- API reference: `go doc` or [pkg.go.dev](https://pkg.go.dev/go.cluion.com/cluvarc)
+- API reference: `go doc` or [pkg.go.dev](https://pkg.go.dev/github.com/cluion/cluvarc)
 - Examples: [`examples/api`](examples/api) is an API with accounts, sessions and signed-in devices, tokens, policies, events, a queue and a scheduler; [`examples/modular`](examples/modular) shows module contracts.
 
 ## Reporting problems

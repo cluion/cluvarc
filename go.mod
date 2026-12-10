@@ -1,4 +1,4 @@
-module go.cluion.com/cluvarc
+module github.com/cluion/cluvarc
 
 go 1.27.0
 

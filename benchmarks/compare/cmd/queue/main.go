@@ -32,9 +32,9 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/queue"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/queue"
 )
 
 type payload struct {

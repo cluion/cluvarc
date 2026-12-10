@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.cluion.com/cluvarc/internal/textvalue"
+	"github.com/cluion/cluvarc/internal/textvalue"
 )
 
 type source string

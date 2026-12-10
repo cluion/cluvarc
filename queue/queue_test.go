@@ -14,11 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/internal/dbtest"
-	"go.cluion.com/cluvarc/logging"
-	"go.cluion.com/cluvarc/queue"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/logging"
+	"github.com/cluion/cluvarc/queue"
 )
 
 var discard = slog.New(slog.DiscardHandler)

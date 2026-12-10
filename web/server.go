@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // Default server timeouts.

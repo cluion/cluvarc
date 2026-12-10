@@ -5,7 +5,7 @@ import (
 	"context"
 	"log/slog"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // OrderPlacer is the ordering capability that app needs; bootstrap passes in the implementation.

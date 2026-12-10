@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/logging"
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/logging"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 func text(s string) web.Handler {

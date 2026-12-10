@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 func TestSecurityHeaders(t *testing.T) {

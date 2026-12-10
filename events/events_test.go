@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/events"
+	"github.com/cluion/cluvarc/events"
 )
 
 type userCreated struct{ ID int64 }
@@ -49,7 +49,7 @@ func TestPublishRunsEveryListenerInOrder(t *testing.T) {
 	if !strings.Contains(err.Error(), "events_test.go") {
 		t.Fatalf("Publish error = %v, want the panic's stack trace", err)
 	}
-	if !strings.Contains(err.Error(), "events: events_test.userCreated: listener go.cluion.com/cluvarc/events_test.TestPublishRunsEveryListenerInOrder.func1: boom") {
+	if !strings.Contains(err.Error(), "events: events_test.userCreated: listener github.com/cluion/cluvarc/events_test.TestPublishRunsEveryListenerInOrder.func1: boom") {
 		t.Fatalf("error should name the event and the listener: %v", err)
 	}
 }

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/web"
 )
 
 // device is a signed-in session in the user's list of devices; Current marks the one making the request.

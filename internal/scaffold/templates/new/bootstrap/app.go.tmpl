@@ -19,12 +19,12 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 {{- end}}
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/cli"
-	"go.cluion.com/cluvarc/config"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/cli"
+	"github.com/cluion/cluvarc/config"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/web"
 
 	"{{.Module}}/modules/app"
 )

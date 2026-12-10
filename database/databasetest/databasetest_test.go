@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/databasetest"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/databasetest"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 var drivers = map[*database.Dialect]string{database.Postgres: "pgx", database.MySQL: "mysql", database.SQLite: "sqlite"}

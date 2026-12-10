@@ -80,7 +80,7 @@ func TestNewWritesTheProject(t *testing.T) {
 		}
 		return string(b)
 	}
-	if got := read("go.mod"); !strings.Contains(got, "require go.cluion.com/cluvarc v0.1.0") || strings.Contains(got, "replace") {
+	if got := read("go.mod"); !strings.Contains(got, "require github.com/cluion/cluvarc v0.1.0") || strings.Contains(got, "replace") {
 		t.Errorf("go.mod =\n%s", got)
 	}
 	if got := read("bootstrap/app.go"); !strings.Contains(got, `"github.com/jackc/pgx/v5/stdlib"`) || !strings.Contains(got, "database.Postgres") || strings.Contains(got, "sqlite") {

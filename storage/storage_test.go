@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/storage"
+	"github.com/cluion/cluvarc/storage"
 )
 
 var _ storage.Disk = (*storage.Local)(nil)

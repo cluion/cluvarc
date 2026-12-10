@@ -11,14 +11,14 @@ import (
 	"strconv"
 	"strings"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/events"
-	"go.cluion.com/cluvarc/examples/api/modules/user/usercontract"
-	"go.cluion.com/cluvarc/password"
-	"go.cluion.com/cluvarc/storage"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/events"
+	"github.com/cluion/cluvarc/examples/api/modules/user/usercontract"
+	"github.com/cluion/cluvarc/password"
+	"github.com/cluion/cluvarc/storage"
 )
 
 // Errors returned by the module.

@@ -13,12 +13,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/queue"
-	"go.cluion.com/cluvarc/scheduler"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/queue"
+	"github.com/cluion/cluvarc/scheduler"
+	"github.com/cluion/cluvarc/web"
 )
 
 // Serve is the "serve" command, the default: it runs app until the context is canceled, such as by SIGINT.

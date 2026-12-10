@@ -14,8 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/web"
 )
 
 // Session defaults.

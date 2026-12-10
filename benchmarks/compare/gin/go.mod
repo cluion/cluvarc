@@ -1,10 +1,10 @@
-module go.cluion.com/cluvarc/benchmarks/compare/gin
+module github.com/cluion/cluvarc/benchmarks/compare/gin
 
 go 1.27.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	go.cluion.com/cluvarc/benchmarks/compare v0.0.0
+	github.com/cluion/cluvarc/benchmarks/compare v0.0.0
 )
 
 require (
@@ -45,6 +45,6 @@ require (
 )
 
 replace (
-	go.cluion.com/cluvarc => ../../..
-	go.cluion.com/cluvarc/benchmarks/compare => ..
+	github.com/cluion/cluvarc => ../../..
+	github.com/cluion/cluvarc/benchmarks/compare => ..
 )

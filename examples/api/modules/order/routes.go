@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/web"
 )
 
 // Routes registers the order endpoints; bootstrap decides the prefix. Orders are placed for the signed-in user.

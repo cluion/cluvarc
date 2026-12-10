@@ -13,8 +13,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/databasetest"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/databasetest"
 )
 
 // Dialects lists every supported dialect in test order.

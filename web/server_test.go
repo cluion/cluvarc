@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 func newServer(t *testing.T, addr string, h http.Handler) *web.Server {

@@ -12,10 +12,10 @@ import (
 	"testing/fstest"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 // source builds a module source from file name and content pairs in a migrations directory.

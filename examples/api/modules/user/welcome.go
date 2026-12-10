@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"go.cluion.com/cluvarc/queue"
+	"github.com/cluion/cluvarc/queue"
 )
 
 // Welcome is the payload of SendWelcome.

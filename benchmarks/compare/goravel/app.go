@@ -20,7 +20,7 @@ import (
 	"github.com/goravel/gin"
 	ginfacades "github.com/goravel/gin/facades"
 
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario"
 )
 
 type createUser struct {

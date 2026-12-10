@@ -10,10 +10,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"go.cluion.com/cluvarc/cli"
-	"go.cluion.com/cluvarc/config"
-	"go.cluion.com/cluvarc/examples/api/bootstrap"
-	"go.cluion.com/cluvarc/logging"
+	"github.com/cluion/cluvarc/cli"
+	"github.com/cluion/cluvarc/config"
+	"github.com/cluion/cluvarc/examples/api/bootstrap"
+	"github.com/cluion/cluvarc/logging"
 )
 
 func main() {

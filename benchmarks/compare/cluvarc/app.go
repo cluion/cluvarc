@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 type showUser struct {

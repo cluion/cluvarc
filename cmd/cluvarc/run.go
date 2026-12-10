@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"go.cluion.com/cluvarc/internal/devserver"
+	"github.com/cluion/cluvarc/internal/devserver"
 )
 
 const defaultApp = "./cmd/app"

@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"testing"
 
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 type user struct {

@@ -33,8 +33,8 @@ import (
 	"sync"
 	"time"
 
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario/sqldb"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario/sqldb"
 )
 
 type request struct {

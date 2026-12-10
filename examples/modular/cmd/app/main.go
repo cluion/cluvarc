@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"go.cluion.com/cluvarc/config"
-	"go.cluion.com/cluvarc/examples/modular/bootstrap"
+	"github.com/cluion/cluvarc/config"
+	"github.com/cluion/cluvarc/examples/modular/bootstrap"
 )
 
 func main() {

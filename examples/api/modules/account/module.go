@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 // tokenLifetime is how long an API token stays valid.

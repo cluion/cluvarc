@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
 )
 
 // ErrUnknownUser reports that the ordering user does not exist.

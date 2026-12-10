@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"strings"
 
-	"go.cluion.com/cluvarc/internal/textvalue"
+	"github.com/cluion/cluvarc/internal/textvalue"
 )
 
 // applyEnv sets fields from their env tags and recurses into untagged struct fields.

@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/examples/modular/modules/app"
-	"go.cluion.com/cluvarc/examples/modular/modules/order"
-	"go.cluion.com/cluvarc/examples/modular/modules/user"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/examples/modular/modules/app"
+	"github.com/cluion/cluvarc/examples/modular/modules/order"
+	"github.com/cluion/cluvarc/examples/modular/modules/user"
 )
 
 // Config is the example's application configuration.

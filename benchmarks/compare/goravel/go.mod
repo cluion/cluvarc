@@ -1,4 +1,4 @@
-module go.cluion.com/cluvarc/benchmarks/compare/goravel
+module github.com/cluion/cluvarc/benchmarks/compare/goravel
 
 go 1.27.0
 
@@ -6,7 +6,7 @@ require (
 	github.com/goravel/framework v1.18.1
 	github.com/goravel/gin v1.18.1
 	github.com/goravel/postgres v1.18.0
-	go.cluion.com/cluvarc/benchmarks/compare v0.0.0
+	github.com/cluion/cluvarc/benchmarks/compare v0.0.0
 )
 
 require (
@@ -148,6 +148,6 @@ require (
 )
 
 replace (
-	go.cluion.com/cluvarc => ../../..
-	go.cluion.com/cluvarc/benchmarks/compare => ..
+	github.com/cluion/cluvarc => ../../..
+	github.com/cluion/cluvarc/benchmarks/compare => ..
 )

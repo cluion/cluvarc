@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/examples/api/bootstrap"
-	"go.cluion.com/cluvarc/internal/dbtest"
-	"go.cluion.com/cluvarc/logging"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/examples/api/bootstrap"
+	"github.com/cluion/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc/logging"
 )
 
 // newApp wires the app on an empty PostgreSQL schema and a temporary storage directory, logging to log.

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"go.cluion.com/cluvarc/auth"
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/auth"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 const defaultPageSize = 20

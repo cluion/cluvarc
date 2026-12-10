@@ -16,8 +16,8 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"go.cluion.com/cluvarc/logging"
-	"go.cluion.com/cluvarc/validation"
+	"github.com/cluion/cluvarc/logging"
+	"github.com/cluion/cluvarc/validation"
 )
 
 // Problem is an error response before it is written: its status, a detail that is safe to show, and any field errors.

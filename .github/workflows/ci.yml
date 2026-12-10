@@ -75,7 +75,7 @@ jobs:
       - name: Module boundaries
         run: |
           for dir in examples/api examples/modular; do
-            (cd "$dir" && go run go.cluion.com/cluvarc/cmd/cluvarc module check)
+            (cd "$dir" && go run github.com/cluion/cluvarc/cmd/cluvarc module check)
           done
       - name: Test
         run: go test -race -cover ./...

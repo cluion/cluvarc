@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.cluion.com/cluvarc/scheduler"
+	"github.com/cluion/cluvarc/scheduler"
 )
 
 var discard = slog.New(slog.DiscardHandler)

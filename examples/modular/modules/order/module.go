@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // ErrUnknownUser reports that the ordering user does not exist.

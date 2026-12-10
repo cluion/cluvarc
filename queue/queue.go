@@ -12,9 +12,9 @@ import (
 	"regexp"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/database/migration"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/database/migration"
 )
 
 // ModuleID is the migration module and the worker's module ID.

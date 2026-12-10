@@ -1,9 +1,9 @@
-module go.cluion.com/cluvarc/benchmarks/compare/laravel
+module github.com/cluion/cluvarc/benchmarks/compare/laravel
 
 go 1.27.0
 
 require (
-	go.cluion.com/cluvarc/benchmarks/compare v0.0.0
+	github.com/cluion/cluvarc/benchmarks/compare v0.0.0
 	go.laravel.com v0.2.0
 )
 
@@ -46,6 +46,6 @@ require (
 )
 
 replace (
-	go.cluion.com/cluvarc => ../../..
-	go.cluion.com/cluvarc/benchmarks/compare => ..
+	github.com/cluion/cluvarc => ../../..
+	github.com/cluion/cluvarc/benchmarks/compare => ..
 )

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 // FuzzTypedInput checks that no client input makes a typed handler panic or answer with a server error.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"go.cluion.com/cluvarc/database"
+	"github.com/cluion/cluvarc/database"
 )
 
 // URL returns a DSN like dsn for an empty database that only t uses and that is dropped when t ends; it keeps dsn's parameters.

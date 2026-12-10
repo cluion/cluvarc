@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // recorder collects lifecycle events in order and is safe to use from concurrent runners.

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"go.cluion.com/cluvarc/validation"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/validation"
+	"github.com/cluion/cluvarc/web"
 )
 
 // logBuffer collects log output and is safe for the server's goroutines.

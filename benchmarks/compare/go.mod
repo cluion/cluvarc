@@ -1,11 +1,11 @@
-module go.cluion.com/cluvarc/benchmarks/compare
+module github.com/cluion/cluvarc/benchmarks/compare
 
 go 1.27.0
 
 require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
-	go.cluion.com/cluvarc v0.0.0
+	github.com/cluion/cluvarc v0.0.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -27,4 +27,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace go.cluion.com/cluvarc => ../..
+replace github.com/cluion/cluvarc => ../..

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc/config"
+	"github.com/cluion/cluvarc/config"
 )
 
 type dbConfig struct {

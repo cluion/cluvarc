@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // Module is the user module.

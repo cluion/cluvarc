@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/internal/dbtest"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/internal/dbtest"
 )
 
 var _ cluvarc.Lifecycle = (*database.DB)(nil)

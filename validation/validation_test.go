@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"go.cluion.com/cluvarc/validation"
+	"github.com/cluion/cluvarc/validation"
 )
 
 // status is a string type of the app's own.

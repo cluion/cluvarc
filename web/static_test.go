@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc/web"
 )
 
 func TestStaticServesFilesSafely(t *testing.T) {

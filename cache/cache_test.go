@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.cluion.com/cluvarc/cache"
+	"github.com/cluion/cluvarc/cache"
 )
 
 var _ cache.Store = (*cache.Memory)(nil)

@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/examples/api/modules/user/usercontract"
-	"go.cluion.com/cluvarc/queue"
-	"go.cluion.com/cluvarc/web"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/examples/api/modules/user/usercontract"
+	"github.com/cluion/cluvarc/queue"
+	"github.com/cluion/cluvarc/web"
 )
 
 // Module is the initial application module.

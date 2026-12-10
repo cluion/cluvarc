@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
 )
 
 // Source is the migrations of one module, usually an embed.FS directory.

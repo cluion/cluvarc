@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/logging"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/logging"
 )
 
 // reservationGrace is how long past its timeout a running job stays reserved before another worker may take it over.

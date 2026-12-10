@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
-	"go.cluion.com/cluvarc/logging"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
+	"github.com/cluion/cluvarc/logging"
 )
 
 // Scheduler is a module whose Run starts each task at its scheduled times until ctx is canceled.

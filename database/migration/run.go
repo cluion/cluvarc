@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"go.cluion.com/cluvarc"
-	"go.cluion.com/cluvarc/database"
+	"github.com/cluion/cluvarc"
+	"github.com/cluion/cluvarc/database"
 )
 
 // State is the state of one migration.

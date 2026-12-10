@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"go.cluion.com/cluvarc/benchmarks/compare/scenario"
+	"github.com/cluion/cluvarc/benchmarks/compare/scenario"
 )
 
 type createUser struct {

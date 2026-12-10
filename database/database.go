@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.cluion.com/cluvarc"
+	"github.com/cluion/cluvarc"
 )
 
 // Executor runs SQL; *DB implements it and takes part in the transaction that ctx carries, if any.
