@@ -325,7 +325,7 @@ router.Group("/admin", func(r *web.Router) {
 - `RequireRole` answers 403 to a signed-in user with none of the roles; handlers and policies read them with `auth.UserFrom(ctx)` and `User.HasRole`.
 - When a user's roles change, call `auth.SetRoles(ctx, db, userID, roles...)` in the same transaction. Otherwise their sessions and tokens keep the old roles until they end, and a token without an expiry never does.
 
-A page of the user's signed-in devices lists their sessions:
+A page of the user's signed-in devices lists their sessions, as `/sessions` in `examples/api` does:
 
 ```go
 u, _ := auth.UserFrom(r.Context())

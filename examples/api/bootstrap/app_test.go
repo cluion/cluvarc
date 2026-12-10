@@ -192,6 +192,85 @@ func TestAPI(t *testing.T) {
 	}
 }
 
+// TestSignedInDevices signs Ada in on three devices, lists them, and signs them out one at a time and all others at once.
+// It runs an app of its own, since TestAPI uses up the sign-in rate limit.
+func TestSignedInDevices(t *testing.T) {
+	a, _, _ := newApp(t, io.Discard)
+	if _, err := a.Migrator.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	base := "http://" + waitAddr(t, a.Server.Addr)
+	anon, laptop, phone, tablet, grace := &client{t: t, base: base}, &client{t: t, base: base}, &client{t: t, base: base}, &client{t: t, base: base}, &client{t: t, base: base}
+	anon.expect("POST", "/users", `{"name":"Ada","email":"ada@example.com","password":"ada-secret-1"}`, 201, "")
+	anon.expect("POST", "/users", `{"name":"Grace","email":"grace@example.com","password":"grace-secret-1"}`, 201, "")
+	for _, c := range []*client{laptop, phone, tablet} {
+		c.login("ada@example.com", "ada-secret-1")
+	}
+	grace.login("grace@example.com", "grace-secret-1")
+
+	// devices lists the client's devices and returns the ID of the one marked current.
+	devices := func(c *client) (all int, current string) {
+		t.Helper()
+		r := c.expect("GET", "/sessions", "", 200, `"user_agent":"Go-http-client/1.1"`)
+		var list []struct {
+			ID      string `json:"id"`
+			Current bool   `json:"current"`
+		}
+		if err := json.Unmarshal([]byte(r.body), &list); err != nil {
+			t.Fatalf("GET /sessions = %s: %v", r.body, err)
+		}
+		for _, d := range list {
+			if d.Current {
+				current = d.ID
+			}
+		}
+		return len(list), current
+	}
+	n, laptopID := devices(laptop)
+	_, phoneID := devices(phone)
+	if n != 3 || laptopID == "" || phoneID == "" || laptopID == phoneID {
+		t.Fatalf("laptop sees %d devices, its own %q, the phone's own %q; want 3 and two different IDs", n, laptopID, phoneID)
+	}
+
+	// Grace cannot sign Ada's phone out, nor tell that it exists; Ada can.
+	grace.expect("DELETE", "/sessions/"+phoneID, "", 404, `"detail":"session not found"`)
+	laptop.expect("DELETE", "/sessions/"+phoneID, "", 204, "")
+	phone.expect("GET", "/sessions", "", 401, `"detail":"authentication required"`)
+
+	// Signing out the other devices keeps the laptop, and Grace's session is not Ada's to end.
+	laptop.expect("DELETE", "/sessions/others", "", 204, "")
+	tablet.expect("GET", "/sessions", "", 401, `"detail":"authentication required"`)
+	if n, current := devices(laptop); n != 1 || current != laptopID {
+		t.Errorf("after signing out the others, the laptop sees %d devices with itself %q; want only itself", n, current)
+	}
+	grace.expect("GET", "/sessions", "", 200, `"current":true`)
+
+	// A leaked API token cannot sign the user out.
+	issued := grace.expect("POST", "/tokens", `{"name":"cli"}`, 201, `"name":"cli"`)
+	var tok struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(issued.body), &tok); err != nil {
+		t.Fatal(err)
+	}
+	(&client{t: t, base: base, bearer: tok.Token}).expect("DELETE", "/sessions/others", "", 403, `"detail":"an API token cannot be used for this action"`)
+
+	// The laptop's own entry signs it out as DELETE /session does, removing the cookie.
+	if out := laptop.expect("DELETE", "/sessions/"+laptopID, "", 204, ""); len(out.cookies) != 1 || out.cookies[0].MaxAge >= 0 {
+		t.Errorf("signing out the current device set cookies %v; want the cookie removed", out.cookies)
+	}
+	laptop.expect("GET", "/sessions", "", 401, `"detail":"authentication required"`)
+}
+
 // TestMigrationsAreReproducible rolls every module back in reverse order and migrates again.
 func TestMigrationsAreReproducible(t *testing.T) {
 	a, _, _ := newApp(t, io.Discard)

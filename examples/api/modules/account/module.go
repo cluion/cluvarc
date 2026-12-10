@@ -1,4 +1,4 @@
-// Package account signs users in and out with sessions and manages their API tokens.
+// Package account signs users in and out with sessions, lists and signs out their devices, and manages their API tokens.
 package account
 
 import (
@@ -41,8 +41,8 @@ func (m *Module) ID() cluvarc.ModuleID { return "account" }
 // errInvalidCredentials does not say whether the email or the password was wrong.
 var errInvalidCredentials = web.NewError(http.StatusUnauthorized, "invalid email or password")
 
-// Routes registers /session for signing in and out, and /tokens for API tokens.
-// Tokens are managed only with a session, so a leaked token cannot create more.
+// Routes registers /session for signing in and out, /sessions for the signed-in devices, and /tokens for API tokens.
+// Devices and tokens are managed only with a session, so a leaked token cannot sign the user out or create more tokens.
 func (m *Module) Routes(r *web.Router) {
 	r.Group("", func(r *web.Router) {
 		// Each attempt costs a password hash, so slow down guessing from one address.
@@ -50,6 +50,12 @@ func (m *Module) Routes(r *web.Router) {
 		web.Post(r, "/session", m.login, web.Status(http.StatusNoContent))
 	})
 	web.Delete(r, "/session", m.logout, web.Status(http.StatusNoContent))
+	r.Group("/sessions", func(r *web.Router) {
+		r.Use(auth.SessionRequired)
+		web.Get(r, "", m.devices)
+		web.Delete(r, "/others", m.signOutOthers, web.Status(http.StatusNoContent))
+		web.Delete(r, "/{id}", m.signOut, web.Status(http.StatusNoContent))
+	})
 	r.Group("/tokens", func(r *web.Router) {
 		r.Use(auth.SessionRequired)
 		web.Post(r, "", m.issue, web.Status(http.StatusCreated))

@@ -98,7 +98,7 @@ See the [command reference](docs/cli.md).
 - [Known limitations](docs/limitations.md)
 - [Benchmarks](docs/benchmarks.md)
 - API reference: `go doc` or [pkg.go.dev](https://pkg.go.dev/go.cluion.com/cluvarc)
-- Examples: [`examples/api`](examples/api) is an API with accounts, sessions, tokens, policies, events, a queue and a scheduler; [`examples/modular`](examples/modular) shows module contracts.
+- Examples: [`examples/api`](examples/api) is an API with accounts, sessions and signed-in devices, tokens, policies, events, a queue and a scheduler; [`examples/modular`](examples/modular) shows module contracts.
 
 ## Reporting problems
 
