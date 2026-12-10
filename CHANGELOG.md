@@ -3,6 +3,12 @@
 All notable changes are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/); before v1.0.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Added
+
+- `Scheduler.RunNow` runs a task once, now, and `cli.Schedule`, now named `schedule`, adds `schedule now <task>`, which does it from the command line; `schedule list` works as before. With `Shared`, it fails while another process runs the task, and the other processes skip the task's times while it runs.
+
 ## [0.2.0] - 2026-12-10
 
 Run the migrations after upgrading: sessions now read and write `cluvarc_sessions.user_agent`, so until it exists, signing in and every request with a session cookie fail with 500.

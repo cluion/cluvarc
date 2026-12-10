@@ -134,7 +134,8 @@ tasks.Daily("auth.prune_sessions", "03:00", sessions.Prune)
 tasks.Every("cache.refresh", 5*time.Minute, cache.Refresh)
 ```
 
-Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone, and `cli.Schedule(tasks)` adds `schedule list`, which shows each task's next run in the scheduler's time zone.
+Register the scheduler in the App as you register the worker; `cli.App("schedule run", ...)` runs it alone, and `cli.Schedule(tasks)` adds `schedule list`, which shows each task's next run in the scheduler's time zone, and `schedule now <task>`, which runs a task once, now, such as to catch up on a run that failed.
+`schedule now` runs the task in the command's own process without starting the App, so the task can use only what works without `Start`, such as the database; `tasks.RunNow(ctx, name)` does the same in Go.
 
 Every process that runs the scheduler runs every task. When several replicas run it, `scheduler.Shared` lets them share the tasks through the database, so each time runs in one of them:
 
@@ -146,6 +147,7 @@ migrator, err := migration.New(db, scheduler.Migrations(db.Dialect()), queue.Mig
 - The replicas need the same tasks, schedules and time zone, and clocks kept in sync, such as by NTP.
 - While a run is going in one replica, the others skip the task's times, as one process does.
 - A run holds a one-minute lease, renewed while the task runs. If its process stops mid-run, another replica takes the task at its first time after the lease runs out; the times in between are skipped.
+- `schedule now` takes the lease too: it fails while another process runs the task, and the replicas skip the task's times while it runs. Without `Shared`, the replicas do not know about it and may start the task meanwhile.
 
 The scheduler works as follows:
 

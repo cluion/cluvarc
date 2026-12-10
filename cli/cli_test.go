@@ -330,8 +330,34 @@ $`)
 	if !want.MatchString(out.String()) {
 		t.Errorf("schedule list =\n%s", out.String())
 	}
-	if err := cli.Run(t.Context(), []string{"schedule", "list", "x"}, io.Discard, cli.Schedule(s)); !errors.Is(err, cli.ErrUsage) {
-		t.Errorf("schedule list x = %v, want a usage error", err)
+	for _, args := range [][]string{{"schedule"}, {"schedule", "list", "x"}, {"schedule", "now"}, {"schedule", "now", "a", "b"}, {"schedule", "later"}} {
+		if err := cli.Run(t.Context(), args, io.Discard, cli.Schedule(s)); !errors.Is(err, cli.ErrUsage) {
+			t.Errorf("%s = %v, want a usage error", strings.Join(args, " "), err)
+		}
+	}
+}
+
+func TestScheduleNow(t *testing.T) {
+	var runs int
+	boom := errors.New("boom")
+	s := scheduler.New(slog.New(slog.DiscardHandler))
+	s.Every("report", time.Hour, func(context.Context) error { runs++; return nil })
+	s.Every("failing", time.Hour, func(context.Context) error { return boom })
+	var out bytes.Buffer
+	if err := cli.Run(t.Context(), []string{"schedule", "now", "report"}, &out, cli.Schedule(s)); err != nil || runs != 1 || out.String() != "task report done\n" {
+		t.Errorf("schedule now report = %v, %q after %d runs; want one run and done", err, out.String(), runs)
+	}
+	if err := cli.Run(t.Context(), []string{"schedule", "now", "failing"}, io.Discard, cli.Schedule(s)); !errors.Is(err, boom) {
+		t.Errorf("schedule now failing = %v, want boom", err)
+	}
+	if err := cli.Run(t.Context(), []string{"schedule", "now", "missing"}, io.Discard, cli.Schedule(s)); err == nil || errors.Is(err, cli.ErrUsage) {
+		t.Errorf("schedule now missing = %v, want an error that is not about usage", err)
+	}
+	// An App named "schedule run" keeps its name next to the schedule command.
+	ran := false
+	app := cli.Command{Name: "schedule run", Run: func(context.Context, []string, io.Writer) error { ran = true; return nil }}
+	if err := cli.Run(t.Context(), []string{"schedule", "run"}, io.Discard, app, cli.Schedule(s)); err != nil || !ran {
+		t.Errorf("schedule run = %v, ran %v; want the App command", err, ran)
 	}
 }
 

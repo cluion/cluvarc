@@ -146,13 +146,32 @@ func Routes(r *web.Router) Command {
 	}
 }
 
-// Schedule is the "schedule list" command, which lists s's tasks with their next run in the scheduler's time zone.
+// Schedule is the "schedule" command, which lists s's tasks with their next run in the scheduler's time zone and runs one now.
+// An App that cli.App names "schedule run" keeps that name, since the longest matching name wins.
 func Schedule(s *scheduler.Scheduler) Command {
 	return Command{
-		Name:  "schedule list",
-		Usage: []Usage{{Text: "list the scheduled tasks and when each runs next"}},
-		Run: func(_ context.Context, args []string, out io.Writer) error {
-			if len(args) > 0 {
+		Name: "schedule",
+		Usage: []Usage{
+			{"list", "list the scheduled tasks and when each runs next"},
+			{"now <task>", "run a task once now, in this process, as scheduler.RunNow does"},
+		},
+		Run: func(ctx context.Context, args []string, out io.Writer) error {
+			if len(args) == 0 {
+				return fmt.Errorf("%w: schedule needs a command: list or now", ErrUsage)
+			}
+			switch sub, rest := args[0], args[1:]; {
+			case sub == "now":
+				if len(rest) != 1 {
+					return fmt.Errorf("%w: schedule now needs one task name", ErrUsage)
+				}
+				if err := s.RunNow(ctx, rest[0]); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "task %s done\n", rest[0])
+				return nil
+			case sub != "list":
+				return fmt.Errorf("%w: unknown schedule command %q", ErrUsage, sub)
+			case len(rest) > 0:
 				return fmt.Errorf("%w: schedule list takes no arguments", ErrUsage)
 			}
 			now := time.Now()

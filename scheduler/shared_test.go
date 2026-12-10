@@ -177,3 +177,39 @@ func TestEveryRunsAtFixedTimes(t *testing.T) {
 		}
 	})
 }
+
+func TestSharedRunNow(t *testing.T) {
+	runShared(t, func(t *testing.T, db *database.DB) {
+		ctx := t.Context()
+		var runs atomic.Int32
+		var lease atomic.Int64
+		// Start has not run, as in a command, so RunNow adds the task's row first.
+		s := scheduler.New(discard, scheduler.Shared(db))
+		s.Every("report", time.Hour, func(ctx context.Context) error {
+			runs.Add(1)
+			row, err := taskRows.Find(ctx, db, "report")
+			lease.Store(row.LeaseUntil)
+			return err
+		})
+		before := time.Now().UnixMilli()
+		if err := s.RunNow(ctx, "report"); err != nil || runs.Load() != 1 {
+			t.Fatalf("RunNow = %v after %d runs, want one run", err, runs.Load())
+		}
+		if lease.Load() <= before {
+			t.Errorf("lease during the run = %d, want it held past %d", lease.Load(), before)
+		}
+		row, err := taskRows.Find(ctx, db, "report")
+		if err != nil || row.LeaseUntil != 0 || row.LastDue < before {
+			t.Fatalf("after the run, row = %+v, %v; want the run recorded and its lease ended", row, err)
+		}
+
+		// While another process holds the lease, the task does not run.
+		hour := time.Now().Add(time.Hour).UnixMilli()
+		if _, err := taskRows.Query(db).Where("name", "report").Update(ctx, map[string]any{"lease_until": hour}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RunNow(ctx, "report"); err == nil || !strings.Contains(err.Error(), "already running in another process") || runs.Load() != 1 {
+			t.Errorf("RunNow during another process's run = %v after %d runs; want refused", err, runs.Load())
+		}
+	})
+}

@@ -65,6 +65,7 @@ func init() {
 		{"queue flush", "", "delete every failed job, if the app offers it", forward("queue flush"), "app"},
 		{"schedule run", "", "run scheduled tasks only, if the app offers it", forward("schedule run"), "app"},
 		{"schedule list", "", "list scheduled tasks and their next run, if the app offers it", forward("schedule list"), "app"},
+		{"schedule now", "<task>", "run a scheduled task once now, if the app offers it", forward("schedule now"), "app"},
 		{"version", "", "print the cluvarc version", runVersion, "help"},
 		{"help", "", "list the commands", runHelp, "help"},
 	}

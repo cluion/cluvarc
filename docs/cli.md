@@ -109,6 +109,7 @@ The binary offers the same commands on a server: `./app migrate up` there is `cl
 | `queue flush` | Deletes every failed job. |
 | `schedule run` | Runs only the scheduler. |
 | `schedule list` | Lists the tasks with their schedules and next run, in the scheduler's time zone. |
+| `schedule now <task>` | Runs one task once, now, in the command's own process, and fails if the task fails or is already running. The App is not started, so the task can use only what works without `Start`, such as the database. |
 
 A new project offers `serve`, `migrate` and `route list`. The queue and schedule commands exist when the app adds them, as `examples/api` does; [Background work](background.md) shows how.
 A route error, such as a conflict between two modules, fails `serve` and `route list` only: `bootstrap.New` returns it with the App, so `migrate` and the other commands still run.

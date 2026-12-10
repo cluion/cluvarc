@@ -193,3 +193,51 @@ func TestNext(t *testing.T) {
 		t.Error("Next of a missing task should report false")
 	}
 }
+
+func TestRunNow(t *testing.T) {
+	ctx := t.Context()
+	boom := errors.New("boom")
+	var runs atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	s := scheduler.New(discard)
+	s.Every("report", time.Hour, counter(&runs))
+	s.Every("failing", time.Hour, func(context.Context) error { return boom })
+	s.Every("panicking", time.Hour, func(context.Context) error { panic("oops") })
+	s.Every("slow", time.Hour, func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	})
+
+	if err := s.RunNow(ctx, "report"); err != nil || runs.Load() != 1 {
+		t.Fatalf("RunNow(report) = %v after %d runs; want one run and no error", err, runs.Load())
+	}
+	if err := s.RunNow(ctx, "failing"); !errors.Is(err, boom) || !strings.Contains(err.Error(), "task failing") {
+		t.Errorf("RunNow(failing) = %v, want boom naming the task", err)
+	}
+	if err := s.RunNow(ctx, "panicking"); err == nil || !strings.Contains(err.Error(), "panic: oops") {
+		t.Errorf("RunNow(panicking) = %v, want the panic as an error", err)
+	}
+	if err := s.RunNow(ctx, "missing"); err == nil || !strings.Contains(err.Error(), `no task named "missing"`) {
+		t.Errorf("RunNow(missing) = %v, want no task named", err)
+	}
+
+	// A second run of a task that is running fails without running it.
+	done := make(chan error, 1)
+	go func() { done <- s.RunNow(ctx, "slow") }()
+	<-started
+	if err := s.RunNow(ctx, "slow"); err == nil || !strings.Contains(err.Error(), "task slow is already running") {
+		t.Errorf("second RunNow(slow) = %v, want already running", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("first RunNow(slow) = %v", err)
+	}
+
+	broken := scheduler.New(discard)
+	broken.Every("report", time.Hour, counter(&runs))
+	broken.Cron("bad", "* * *", counter(&runs))
+	if err := broken.RunNow(ctx, "report"); err == nil || !strings.Contains(err.Error(), "want 5 fields") || runs.Load() != 1 {
+		t.Errorf("RunNow with a setup error = %v after %d runs; want the setup error and no run", err, runs.Load())
+	}
+}

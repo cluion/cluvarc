@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -130,6 +131,44 @@ func (s *Scheduler) Tasks() []Task {
 		out[i] = Task{Name: tk.name, Schedule: tk.spec}
 	}
 	return out
+}
+
+// RunNow runs the task named name once, now, in this process, and returns its error; a panic is returned as an error.
+// It fails, without running the task, if the task is already running here or, with Shared, in another process.
+// While it runs, the task's scheduled times are skipped as during a scheduled run; its schedule does not change.
+// Without Shared, other processes, such as the app's replicas, do not know about the run and may start the task meanwhile.
+func (s *Scheduler) RunNow(ctx context.Context, name string) error {
+	if len(s.errs) > 0 {
+		return errors.Join(s.errs...)
+	}
+	i := slices.IndexFunc(s.tasks, func(t *task) bool { return t.name == name })
+	if i < 0 {
+		return fmt.Errorf("scheduler: no task named %q", name)
+	}
+	t := s.tasks[i]
+	if !t.running.CompareAndSwap(false, true) {
+		return fmt.Errorf("scheduler: task %s is already running", name)
+	}
+	defer t.running.Store(false)
+	if s.db != nil {
+		// A command runs it without Start, so the task's row may not exist yet.
+		if err := s.register(ctx); err != nil {
+			return err
+		}
+		due := time.Now().UnixMilli()
+		ok, err := s.claim(ctx, t, due)
+		if err != nil {
+			return fmt.Errorf("scheduler: task %s: claim the run: %w", name, err)
+		}
+		if !ok {
+			return fmt.Errorf("scheduler: task %s is already running in another process", name)
+		}
+		defer s.hold(ctx, t, due)()
+	}
+	if err := call(logging.With(ctx, slog.String("task", t.name)), t); err != nil {
+		return fmt.Errorf("scheduler: task %s: %w", name, err)
+	}
+	return nil
 }
 
 // ID returns "framework.scheduler", so an App can register only one Scheduler.
