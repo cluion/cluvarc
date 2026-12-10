@@ -3,13 +3,16 @@
 All notable changes are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/); before v1.0.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-10
+
+Run the migrations after upgrading: sessions now read and write `cluvarc_sessions.user_agent`, so until it exists, signing in and every request with a session cookie fail with 500.
 
 ### Added
 
 - Session management: `Sessions.List` gives each session's user agent and end, `Sessions.Revoke` signs one device out, `Sessions.RevokeOthers` keeps only the request's session, and `auth.SessionID` names the request's own. Sessions record the User-Agent header at sign-in; run the migrations, which add `cluvarc_sessions.user_agent`.
 - `cli.Exit` returns the code of an error with an `ExitCode() int` method, from 1 to 255, instead of 1.
 - Typed handlers and `web.Bind` read JSON body fields from an embedded struct next to path, query or header fields, so `POST /notes` and `PUT /notes/{id}` can share one struct; mistakes in those fields' JSON, such as an embedded type with its own `UnmarshalJSON`, fail at registration.
+- `examples/api` lists the user's signed-in devices and signs them out, one or all but the current one.
 
 ### Changed
 
@@ -41,4 +44,5 @@ The first public preview.
 - Examples: an API with accounts, sessions, tokens, policies, events, a queue and a scheduler, and a modular app with module contracts.
 - Documentation: getting started, background work, the command reference, known limitations and benchmarks.
 
+[0.2.0]: https://github.com/cluion/cluvarc/releases/tag/v0.2.0
 [0.1.0]: https://github.com/cluion/cluvarc/releases/tag/v0.1.0
